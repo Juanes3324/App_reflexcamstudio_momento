@@ -18,6 +18,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _businessNameController = TextEditingController();
   bool _hidePassword = true;
   bool _createAccount = false;
   bool _isSubmitting = false;
@@ -26,6 +27,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
+    _businessNameController.dispose();
     super.dispose();
   }
 
@@ -38,6 +40,7 @@ class _LoginScreenState extends State<LoginScreen> {
         await widget.authService.createAccount(
           _emailController.text.trim(),
           _passwordController.text,
+          _businessNameController.text.trim(),
         );
       } else {
         await widget.authService.signIn(
@@ -69,6 +72,9 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   String _authErrorMessage(Object error) {
+    if (error is ProfileSetupException) {
+      return 'La cuenta se creó, pero no se pudo guardar el negocio. Inicia sesión y contacta a Reflexcam para asignarlo.';
+    }
     if (error is! FirebaseAuthException) {
       return 'No se pudo completar la autenticación. Inténtalo de nuevo.';
     }
@@ -163,6 +169,32 @@ class _LoginScreenState extends State<LoginScreen> {
                                     setState(() => _createAccount = value),
                               ),
                               const SizedBox(height: 19),
+                              if (_createAccount) ...[
+                                const _FieldLabel('NOMBRE DEL NEGOCIO'),
+                                const SizedBox(height: 7),
+                                TextFormField(
+                                  key: const ValueKey('register-business-name'),
+                                  controller: _businessNameController,
+                                  textInputAction: TextInputAction.next,
+                                  maxLength: 120,
+                                  decoration: const InputDecoration(
+                                    hintText: 'Nombre de tu negocio',
+                                    prefixIcon: Icon(Icons.storefront_outlined),
+                                  ),
+                                  validator: (value) =>
+                                      value == null || value.trim().isEmpty
+                                      ? 'Ingresa el nombre del negocio'
+                                      : null,
+                                ),
+                                const Text(
+                                  'Reflexcam verificará y asignará tu negocio.',
+                                  style: TextStyle(
+                                    color: ReflexColors.muted,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                const SizedBox(height: 15),
+                              ],
                               const _FieldLabel('CORREO ELECTRÓNICO'),
                               const SizedBox(height: 7),
                               TextFormField(

@@ -12,11 +12,13 @@ class BookingRequest {
     required this.isExternalLocation,
     required this.address,
     required this.logistics,
+    this.serviceTitles = const [],
     this.latitude,
     this.longitude,
   });
 
   final List<String> serviceIds;
+  final List<String> serviceTitles;
   final List<String> extraIds;
   final DateTime scheduledAt;
   final bool isExternalLocation;

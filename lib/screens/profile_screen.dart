@@ -7,10 +7,14 @@ class ProfileScreen extends StatelessWidget {
   const ProfileScreen({
     required this.onSignOut,
     required this.userEmail,
+    required this.businessName,
+    required this.businessPending,
     super.key,
   });
 
   final Future<void> Function() onSignOut;
+  final String? businessName;
+  final bool businessPending;
 
   @override
   Widget build(BuildContext context) {
@@ -53,15 +57,25 @@ class ProfileScreen extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            'Cuenta Reflexcam',
-                            style: TextStyle(
+                          Text(
+                            businessName ?? 'Sin negocio asignado',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
                               color: ReflexColors.text,
                               fontSize: 18,
                               fontWeight: FontWeight.w800,
                             ),
                           ),
-                          SizedBox(height: 4),
+                          if (businessPending)
+                            const Text(
+                              'Pendiente de aprobación',
+                              style: TextStyle(
+                                color: ReflexColors.muted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          const SizedBox(height: 4),
                           Text(
                             userEmail,
                             maxLines: 1,
@@ -82,46 +96,49 @@ class ProfileScreen extends StatelessWidget {
               const SizedBox(height: 10),
               SurfaceCard(
                 padding: EdgeInsets.zero,
-                child: Column(
-                  children: [
-                    _ProfileItem(
-                      icon: Icons.notifications_none_rounded,
-                      title: 'Notificaciones',
-                      onTap: () =>
-                          _notify(context, 'Preferencias de notificación'),
-                    ),
-                    const Divider(
-                      color: ReflexColors.line,
-                      height: 1,
-                      indent: 52,
-                    ),
-                    _ProfileItem(
-                      icon: Icons.help_outline_rounded,
-                      title: 'Ayuda y soporte',
-                      onTap: () => _notify(context, 'Ayuda y soporte'),
-                    ),
-                    const Divider(
-                      color: ReflexColors.line,
-                      height: 1,
-                      indent: 52,
-                    ),
-                    _ProfileItem(
-                      icon: Icons.privacy_tip_outlined,
-                      title: 'Privacidad y términos',
-                      onTap: () => _notify(context, 'Privacidad y términos'),
-                    ),
-                    const Divider(
-                      color: ReflexColors.line,
-                      height: 1,
-                      indent: 52,
-                    ),
-                    _ProfileItem(
-                      icon: Icons.logout_rounded,
-                      title: 'Cerrar sesión',
-                      color: const Color(0xFFFF8C80),
-                      onTap: () => _closeSession(context),
-                    ),
-                  ],
+                child: Material(
+                  color: Colors.transparent,
+                  child: Column(
+                    children: [
+                      _ProfileItem(
+                        icon: Icons.notifications_none_rounded,
+                        title: 'Notificaciones',
+                        onTap: () =>
+                            _notify(context, 'Preferencias de notificación'),
+                      ),
+                      const Divider(
+                        color: ReflexColors.line,
+                        height: 1,
+                        indent: 52,
+                      ),
+                      _ProfileItem(
+                        icon: Icons.help_outline_rounded,
+                        title: 'Ayuda y soporte',
+                        onTap: () => _notify(context, 'Ayuda y soporte'),
+                      ),
+                      const Divider(
+                        color: ReflexColors.line,
+                        height: 1,
+                        indent: 52,
+                      ),
+                      _ProfileItem(
+                        icon: Icons.privacy_tip_outlined,
+                        title: 'Privacidad y términos',
+                        onTap: () => _notify(context, 'Privacidad y términos'),
+                      ),
+                      const Divider(
+                        color: ReflexColors.line,
+                        height: 1,
+                        indent: 52,
+                      ),
+                      _ProfileItem(
+                        icon: Icons.logout_rounded,
+                        title: 'Cerrar sesión',
+                        color: const Color(0xFFFF8C80),
+                        onTap: () => _closeSession(context),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 18),

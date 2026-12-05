@@ -1,9 +1,17 @@
+import 'dart:async';
+
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/booking_repository.dart';
+import '../services/admin_repository.dart';
+import '../services/location_search_repository.dart';
+import '../services/service_request_repository.dart';
+import 'service_requests_view.dart';
 import '../theme.dart';
 import '../widgets/reflex_widgets.dart';
 
@@ -11,11 +19,19 @@ class BookingScreen extends StatefulWidget {
   const BookingScreen({
     required this.onComplete,
     required this.repository,
+    this.catalogRepository,
+    this.locationSearchRepository,
+    this.serviceRequestRepository,
+    this.businessId = '',
     super.key,
   });
 
   final VoidCallback onComplete;
   final BookingRepository repository;
+  final AdminRepository? catalogRepository;
+  final LocationSearchRepository? locationSearchRepository;
+  final ServiceRequestRepository? serviceRequestRepository;
+  final String businessId;
 
   @override
   State<BookingScreen> createState() => _BookingScreenState();
@@ -30,14 +46,26 @@ class _BookingScreenState extends State<BookingScreen> {
   LatLng? _selectedLocation;
   bool _termsAccepted = false;
   bool _isSubmitting = false;
+  bool _showLocationMap = false;
+  bool _searchingLocation = false;
+  bool _searchedLocation = false;
+  int _locationSearchGeneration = 0;
+  int _mapSearchRevision = 0;
+  List<LocationSearchResult> _locationResults = const [];
+  late final LocationSearchRepository _locationSearch =
+      widget.locationSearchRepository ?? PhotonLocationSearchRepository();
   BookingCheckout? _checkout;
-  GoogleMapController? _mapController;
+  String? _manualRequestId;
+  String? _catalogError;
+  bool _catalogLoading = false;
+  late List<_BookingService> _availableServices;
+  StreamSubscription<List<AdminService>>? _catalogSubscription;
   final Set<String> _selectedServices = {'Fotografía de Producto & Branding'};
   final Set<String> _selectedExtras = {};
   final TextEditingController _addressController = TextEditingController();
   final TextEditingController _logisticsController = TextEditingController();
 
-  static const _services = [
+  static const _fallbackServices = [
     _BookingService(
       id: 'product_branding',
       category: 'Foto estudio',
@@ -130,12 +158,66 @@ class _BookingScreenState extends State<BookingScreen> {
   @override
   void initState() {
     super.initState();
+    _availableServices = widget.serviceRequestRepository == null
+        ? _fallbackServices
+        : [];
     final bookingDate = DateTime.now().add(const Duration(days: 1));
     _displayedMonth = DateTime(bookingDate.year, bookingDate.month);
     _selectedDay = bookingDate.day;
+    if (widget.catalogRepository != null) {
+      _catalogLoading = widget.serviceRequestRepository != null;
+      _catalogSubscription = widget.catalogRepository!
+          .watchActiveServices()
+          .listen(
+            (services) {
+              if (!mounted) return;
+              setState(() {
+                _catalogError = null;
+                _catalogLoading = false;
+                if (services.isNotEmpty ||
+                    widget.serviceRequestRepository != null) {
+                  _availableServices = services
+                      .map(
+                        (service) => _BookingService(
+                          id: service.id,
+                          category: service.category,
+                          title: service.title,
+                          description: service.description,
+                          deliverable: service.deliverable,
+                          price: service.price,
+                          icon: Icons.camera_alt_outlined,
+                          tag: service.deliverable,
+                        ),
+                      )
+                      .toList();
+                }
+                if (_availableServices.isNotEmpty &&
+                    _selectedServices.every(
+                      (title) => !_availableServices.any(
+                        (service) => service.title == title,
+                      ),
+                    )) {
+                  _selectedServices
+                    ..clear()
+                    ..add(_availableServices.first.title);
+                }
+              });
+            },
+            onError: (Object error) {
+              if (!mounted) return;
+              setState(() {
+                _catalogLoading = false;
+                _catalogError = 'No se pudo cargar el catálogo: $error';
+                if (widget.serviceRequestRepository != null) {
+                  _availableServices = [];
+                }
+              });
+            },
+          );
+    }
   }
 
-  int get _servicesTotal => _services
+  int get _servicesTotal => _availableServices
       .where((service) => _selectedServices.contains(service.title))
       .fold(0, (total, service) => total + service.price);
 
@@ -147,13 +229,89 @@ class _BookingScreenState extends State<BookingScreen> {
 
   @override
   void dispose() {
+    _catalogSubscription?.cancel();
     _addressController.dispose();
     _logisticsController.dispose();
     super.dispose();
   }
 
+  void _addressChanged(String value) {
+    setState(() {
+      _locationSearchGeneration++;
+      _searchingLocation = false;
+      _searchedLocation = false;
+      _locationResults = const [];
+      _selectedLocation = null;
+    });
+  }
+
+  Future<void> _searchLocation() async {
+    final query = _addressController.text.trim();
+    if (query.length < 3) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Escribe al menos 3 caracteres para buscar.'),
+        ),
+      );
+      return;
+    }
+    if (_searchingLocation) return;
+    final generation = ++_locationSearchGeneration;
+    setState(() {
+      _searchingLocation = true;
+      _searchedLocation = false;
+      _locationResults = const [];
+    });
+    try {
+      final results = await _locationSearch.search(query);
+      if (!mounted || generation != _locationSearchGeneration) return;
+      setState(() {
+        _locationResults = results;
+        _searchedLocation = true;
+      });
+    } catch (error) {
+      if (!mounted || generation != _locationSearchGeneration) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo buscar la ubicación: $error')),
+      );
+    } finally {
+      if (mounted && generation == _locationSearchGeneration) {
+        setState(() => _searchingLocation = false);
+      }
+    }
+  }
+
+  void _selectSearchResult(LocationSearchResult result) {
+    if (result.label.length > 300) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'La dirección es demasiado larga. Escribe una referencia más corta y marca el punto.',
+          ),
+        ),
+      );
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _locationSearchGeneration++;
+      _addressController.text = result.label;
+      _selectedLocation = result.location;
+      _locationResults = const [];
+      _searchedLocation = false;
+      _showLocationMap = true;
+      _mapSearchRevision++;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_manualRequestId != null) {
+      return _ManualConfirmation(
+        onComplete: widget.onComplete,
+        onSendAnother: () => setState(() => _manualRequestId = null),
+      );
+    }
     final checkout = _checkout;
     if (checkout != null) {
       return _ConfirmationScreen(
@@ -179,6 +337,68 @@ class _BookingScreenState extends State<BookingScreen> {
                       : () => setState(() => _step--),
                   onClose: widget.onComplete,
                 ),
+                if (widget.serviceRequestRepository != null && _step == 0)
+                  TextButton.icon(
+                    onPressed: () => showModalBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      builder: (_) => SizedBox(
+                        height: MediaQuery.sizeOf(context).height * 0.8,
+                        child: Column(
+                          children: [
+                            const Padding(
+                              padding: EdgeInsets.all(16),
+                              child: Text(
+                                'Mis solicitudes',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 20,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: ServiceRequestsView(
+                                repository: widget.serviceRequestRepository!,
+                                isAdmin: false,
+                                businessId: widget.businessId,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.receipt_long_outlined),
+                    label: const Text('MIS SOLICITUDES'),
+                  ),
+                if (_catalogError != null && _step == 0)
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(
+                      _catalogError!,
+                      style: const TextStyle(color: Colors.red),
+                    ),
+                  ),
+                if (widget.serviceRequestRepository != null &&
+                    widget.businessId.isEmpty &&
+                    _step == 0)
+                  const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Text(
+                      'Tu negocio debe estar aprobado antes de enviar una solicitud.',
+                    ),
+                  ),
+                if (widget.serviceRequestRepository != null &&
+                    _step == 0 &&
+                    _catalogError == null &&
+                    _availableServices.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: _catalogLoading
+                        ? const Center(child: CircularProgressIndicator())
+                        : const Text(
+                            'No hay servicios disponibles en este momento.',
+                          ),
+                  ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 9, 20, 13),
                   child: _ProgressHeader(currentStep: _step),
@@ -235,7 +455,7 @@ class _BookingScreenState extends State<BookingScreen> {
   Widget _buildServiceSelection() {
     return Column(
       children: [
-        for (final service in _services) ...[
+        for (final service in _availableServices) ...[
           _ServiceOption(
             service: service,
             selected: _selectedServices.contains(service.title),
@@ -310,10 +530,10 @@ class _BookingScreenState extends State<BookingScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _SelectedSessionCard(
-          title: _services
+          title: _availableServices
               .firstWhere(
                 (service) => _selectedServices.contains(service.title),
-                orElse: () => _services.first,
+                orElse: () => _availableServices.first,
               )
               .title,
           stepLabel: 'SERVICIO SELECCIONADO',
@@ -580,7 +800,13 @@ class _BookingScreenState extends State<BookingScreen> {
           badge: 'RECOMENDADO',
           subtitle: 'Estudio Central · Calle 93 # 12-40, Piso 3',
           detail: 'Ciclorama blanco, iluminación Profoto y set de producto equipado incluido.',
-          onTap: () => setState(() => _location = 'Estudio Reflexcam'),
+          onTap: () => setState(() {
+            _location = 'Estudio Reflexcam';
+            _locationSearchGeneration++;
+            _searchingLocation = false;
+            _searchedLocation = false;
+            _locationResults = const [];
+          }),
         ),
         const SizedBox(height: 12),
         _LocationDetailCard(
@@ -594,14 +820,81 @@ class _BookingScreenState extends State<BookingScreen> {
         if (_location == 'Mi negocio / Locación') ...[
           const SizedBox(height: 10),
           TextField(
+            key: const ValueKey('booking-address'),
             controller: _addressController,
+            maxLength: 300,
+            onChanged: _addressChanged,
+            onSubmitted: (_) => _searchLocation(),
             decoration: const InputDecoration(
-              hintText: 'Dirección o referencia (opcional)',
+              hintText: 'Dirección o referencia del lugar',
               prefixIcon: Icon(Icons.location_on_outlined, size: 19),
             ),
           ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            key: const ValueKey('booking-search-location'),
+            onPressed: _searchingLocation ? null : _searchLocation,
+            icon: _searchingLocation
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.search_rounded),
+            label: Text(
+              _searchingLocation ? 'Buscando...' : 'Buscar ubicación',
+            ),
+          ),
+          const Text(
+            'La búsqueda envía el texto a Photon. Selecciona un resultado y confirma el punto en el mapa.',
+            style: TextStyle(color: ReflexColors.muted, fontSize: 11),
+          ),
+          if (_searchedLocation && _locationResults.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                'No encontramos coincidencias. Prueba otro nombre o marca el lugar en el mapa.',
+                style: TextStyle(color: ReflexColors.muted, fontSize: 12),
+              ),
+            ),
+          if (_locationResults.isNotEmpty)
+            Material(
+              color: Colors.transparent,
+              child: Column(
+                children: [
+                  for (var index = 0; index < _locationResults.length; index++)
+                    ListTile(
+                      key: ValueKey('location-result-$index'),
+                      leading: const Icon(Icons.place_outlined),
+                      title: Text(_locationResults[index].label),
+                      onTap: () => _selectSearchResult(_locationResults[index]),
+                    ),
+                ],
+              ),
+            ),
           const SizedBox(height: 13),
-          _buildLocationMap(),
+          OutlinedButton.icon(
+            onPressed: () =>
+                setState(() => _showLocationMap = !_showLocationMap),
+            icon: const Icon(Icons.map_outlined),
+            label: Text(
+              _showLocationMap
+                  ? 'Ocultar mapa'
+                  : 'Marcar en el mapa (opcional)',
+            ),
+          ),
+          if (_showLocationMap)
+            _LocationMap(
+              key: ValueKey('location-map-$_mapSearchRevision'),
+              location: _selectedLocation,
+              onLocationChanged: (location) => setState(() {
+                _selectedLocation = location;
+                _locationSearchGeneration++;
+                _searchingLocation = false;
+                _searchedLocation = false;
+                _locationResults = const [];
+              }),
+            ),
         ] else ...[
           const SizedBox(height: 13),
           const _StudioMapPreview(),
@@ -703,123 +996,6 @@ class _BookingScreenState extends State<BookingScreen> {
     );
   }
 
-  Widget _buildLocationMap() {
-    final selectedLocation = _selectedLocation;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
-      child: SizedBox(
-        height: 230,
-        child: Stack(
-          children: [
-            GoogleMap(
-              initialCameraPosition: const CameraPosition(
-                target: LatLng(4.711, -74.0721),
-                zoom: 11,
-              ),
-              mapToolbarEnabled: false,
-              myLocationButtonEnabled: false,
-              myLocationEnabled: false,
-              markers: {
-                if (selectedLocation != null)
-                  Marker(
-                    markerId: const MarkerId('booking-location'),
-                    position: selectedLocation,
-                    infoWindow: const InfoWindow(title: 'Lugar del trabajo'),
-                  ),
-              },
-              onMapCreated: (controller) => _mapController = controller,
-              onTap: (location) => setState(() => _selectedLocation = location),
-            ),
-            Positioned(
-              top: 10,
-              right: 10,
-              child: FilledButton.icon(
-                key: const ValueKey('booking-current-location'),
-                onPressed: _useCurrentLocation,
-                icon: const Icon(Icons.my_location_rounded, size: 16),
-                label: const Text('Usar mi ubicación'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: ReflexColors.surface,
-                  foregroundColor: ReflexColors.text,
-                  textStyle: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              left: 10,
-              right: 10,
-              bottom: 10,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: ReflexColors.background.withValues(alpha: 0.94),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(9),
-                  child: Text(
-                    selectedLocation == null
-                        ? 'Toca el mapa para marcar el lugar del trabajo.'
-                        : 'Ubicación: ${selectedLocation.latitude.toStringAsFixed(5)}, ${selectedLocation.longitude.toStringAsFixed(5)}',
-                    style: const TextStyle(
-                      color: ReflexColors.text,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _useCurrentLocation() async {
-    try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        throw StateError('Activa los servicios de ubicación del dispositivo.');
-      }
-
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied) {
-        throw StateError(
-          'Se necesita permiso de ubicación para usar esta opción.',
-        );
-      }
-      if (permission == LocationPermission.deniedForever) {
-        throw StateError(
-          'El permiso está bloqueado. Habilítalo en la configuración de la aplicación.',
-        );
-      }
-
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 15),
-        ),
-      );
-      final location = LatLng(position.latitude, position.longitude);
-      setState(() => _selectedLocation = location);
-      await _mapController?.animateCamera(
-        CameraUpdate.newCameraPosition(
-          CameraPosition(target: location, zoom: 16),
-        ),
-      );
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(error.toString())));
-    }
-  }
-
   Widget _buildSummary() {
     final deposit = (_total * 0.5).round();
     return Column(
@@ -871,7 +1047,7 @@ class _BookingScreenState extends State<BookingScreen> {
                 icon: Icons.camera_alt_outlined,
                 label: 'Servicio',
                 value: _selectedServices.isEmpty
-                    ? _services.first.title
+                    ? _availableServices.first.title
                     : _selectedServices.join(', '),
                 detail: '4H ESTUDIO  ·  HASTA 30 FOTOS RAW  ·  COLOR GRADING',
               ),
@@ -895,7 +1071,7 @@ class _BookingScreenState extends State<BookingScreen> {
                 detail: _location == 'Estudio Reflexcam'
                     ? 'Calle 93 # 12-40, Piso 3 · Bogotá, Colombia'
                     : _selectedLocation == null
-                    ? 'Selecciona la ubicación en el mapa'
+                    ? 'Dirección indicada por el cliente'
                     : '${_selectedLocation!.latitude.toStringAsFixed(5)}, ${_selectedLocation!.longitude.toStringAsFixed(5)}',
               ),
               if (_selectedExtras.isNotEmpty) ...[
@@ -909,6 +1085,8 @@ class _BookingScreenState extends State<BookingScreen> {
               const SizedBox(height: 11),
               if (_location == 'Estudio Reflexcam')
                 const _StudioMapPreview(compact: true)
+              else if (_selectedLocation != null)
+                _LocationMap(location: _selectedLocation)
               else
                 _ExternalLocationSummary(location: _selectedLocation),
             ],
@@ -928,64 +1106,84 @@ class _BookingScreenState extends State<BookingScreen> {
                   ),
                   const SizedBox(width: 8),
                   const Expanded(child: Eyebrow('Resumen económico')),
-                  const TagPill('ANTICIPO 50%'),
+                  if (widget.serviceRequestRepository == null)
+                    const TagPill('ANTICIPO 50%')
+                  else
+                    const TagPill('REFERENCIA'),
                 ],
               ),
               const Divider(color: ReflexColors.line, height: 20),
-              _PriceRow(label: 'Total de producción', value: _total),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF35261E),
-                  borderRadius: BorderRadius.circular(15),
-                ),
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'ANTICIPO REQUERIDO (50%)',
-                            style: TextStyle(
-                              color: ReflexColors.orangeLight,
-                              fontSize: 9,
-                              letterSpacing: 0.7,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                          SizedBox(height: 5),
-                          Text(
-                            'Para bloquear fecha y hora',
-                            style: TextStyle(
-                              color: ReflexColors.muted,
-                              fontSize: 10,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Text(
-                      '\$${_formatPrice(deposit)}',
-                      style: const TextStyle(
-                        color: ReflexColors.orange,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ],
-                ),
+              _PriceRow(
+                label: widget.serviceRequestRepository == null
+                    ? 'Total de producción'
+                    : 'Valor de referencia',
+                value: _total,
               ),
-              const SizedBox(height: 13),
-              const Text(
-                'Paga el anticipo con Wompi por PSE, transferencia o tarjeta. El estudio confirmará la disponibilidad de la fecha.',
-                style: TextStyle(
-                  color: ReflexColors.muted,
-                  fontSize: 10,
-                  height: 1.45,
+              if (widget.serviceRequestRepository == null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF35261E),
+                    borderRadius: BorderRadius.circular(15),
+                  ),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'ANTICIPO REQUERIDO (50%)',
+                              style: TextStyle(
+                                color: ReflexColors.orangeLight,
+                                fontSize: 9,
+                                letterSpacing: 0.7,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            SizedBox(height: 5),
+                            Text(
+                              'Para bloquear fecha y hora',
+                              style: TextStyle(
+                                color: ReflexColors.muted,
+                                fontSize: 10,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        '\$${_formatPrice(deposit)}',
+                        style: const TextStyle(
+                          color: ReflexColors.orange,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+                const SizedBox(height: 13),
+                const Text(
+                  'Paga el anticipo con Wompi por PSE, transferencia o tarjeta. El estudio confirmará la disponibilidad de la fecha.',
+                  style: TextStyle(
+                    color: ReflexColors.muted,
+                    fontSize: 10,
+                    height: 1.45,
+                  ),
+                ),
+              ] else ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'Reflexcam revisará los servicios y enviará una cotización. No se realizará ningún pago ni se reservará la fecha automáticamente.',
+                  style: TextStyle(
+                    color: ReflexColors.muted,
+                    fontSize: 10,
+                    height: 1.45,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -1018,8 +1216,16 @@ class _BookingScreenState extends State<BookingScreen> {
 
   Widget _buildActionArea() {
     final canContinue = switch (_step) {
-      0 => _selectedServices.isNotEmpty,
-      2 => _location == 'Estudio Reflexcam' || _selectedLocation != null,
+      0 =>
+        (widget.serviceRequestRepository == null ||
+                widget.businessId.isNotEmpty) &&
+            _availableServices.any(
+              (service) => _selectedServices.contains(service.title),
+            ),
+      2 =>
+        _location == 'Estudio Reflexcam' ||
+            _addressController.text.trim().isNotEmpty ||
+            _selectedLocation != null,
       3 => _termsAccepted,
       _ => true,
     };
@@ -1027,7 +1233,10 @@ class _BookingScreenState extends State<BookingScreen> {
       0 => 'CONTINUAR A FECHA',
       1 => 'CONTINUAR',
       2 => 'CONTINUAR A RESUMEN',
-      _ => 'PAGAR ANTICIPO (50%)',
+      _ =>
+        widget.serviceRequestRepository == null
+            ? 'PAGAR ANTICIPO (50%)'
+            : 'ENVIAR SOLICITUD',
     };
     return Container(
       padding: const EdgeInsets.fromLTRB(20, 10, 20, 13),
@@ -1038,7 +1247,11 @@ class _BookingScreenState extends State<BookingScreen> {
       child: Column(
         children: [
           PrimaryButton(
-            label: _isSubmitting ? 'CONECTANDO CON WOMPI...' : label,
+            label: _isSubmitting
+                ? (widget.serviceRequestRepository == null
+                      ? 'CONECTANDO CON WOMPI...'
+                      : 'ENVIANDO SOLICITUD...')
+                : label,
             onPressed: canContinue && !_isSubmitting ? _advance : null,
           ),
           const SizedBox(height: 6),
@@ -1047,7 +1260,10 @@ class _BookingScreenState extends State<BookingScreen> {
               0 => 'PASO 1 DE 4 · SERVICIO Y DISPONIBILIDAD',
               1 => 'PASO 2 DE 4 · FECHA Y HORARIO',
               2 => 'PASO 3 DE 4 · LUGAR Y LOGÍSTICA',
-              _ => 'PASO 4 DE 4 · REVISIÓN Y ANTICIPO',
+              _ =>
+                widget.serviceRequestRepository == null
+                    ? 'PASO 4 DE 4 · REVISIÓN Y ANTICIPO'
+                    : 'PASO 4 DE 4 · REVISIÓN DE SOLICITUD',
             },
             style: const TextStyle(
               color: ReflexColors.muted,
@@ -1065,12 +1281,13 @@ class _BookingScreenState extends State<BookingScreen> {
     if (_step < 3) {
       if (_step == 2 &&
           _location == 'Mi negocio / Locación' &&
+          _addressController.text.trim().isEmpty &&
           _selectedLocation == null) {
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
             const SnackBar(
-              content: Text('Marca en el mapa dónde se realizará el trabajo.'),
+              content: Text('Indica la dirección o marca el lugar en el mapa.'),
             ),
           );
         return;
@@ -1098,26 +1315,42 @@ class _BookingScreenState extends State<BookingScreen> {
         int.parse(time[0]),
         int.parse(time[1]),
       );
-      final checkout = await widget.repository.createCheckout(
-        BookingRequest(
-          serviceIds: _services
-              .where((service) => _selectedServices.contains(service.title))
-              .map((service) => service.id)
-              .toList(),
-          extraIds: _extras
-              .where((extra) => _selectedExtras.contains(extra.title))
-              .map((extra) => extra.id)
-              .toList(),
-          scheduledAt: scheduledAt,
-          isExternalLocation: _location == 'Mi negocio / Locación',
-          address: _location == 'Estudio Reflexcam'
-              ? 'Calle 93 # 12-40, Piso 3, Bogotá, Colombia'
-              : _addressController.text.trim(),
-          latitude: _selectedLocation?.latitude,
-          longitude: _selectedLocation?.longitude,
-          logistics: _logisticsController.text.trim(),
-        ),
+      final request = BookingRequest(
+        serviceIds: _availableServices
+            .where((service) => _selectedServices.contains(service.title))
+            .map((service) => service.id)
+            .toList(),
+        serviceTitles: _availableServices
+            .where((service) => _selectedServices.contains(service.title))
+            .map((service) => service.title)
+            .toList(),
+        extraIds: _extras
+            .where((extra) => _selectedExtras.contains(extra.title))
+            .map((extra) => extra.id)
+            .toList(),
+        scheduledAt: scheduledAt,
+        isExternalLocation: _location == 'Mi negocio / Locación',
+        address: _location == 'Estudio Reflexcam'
+            ? 'Calle 93 # 12-40, Piso 3, Bogotá, Colombia'
+            : _addressController.text.trim(),
+        latitude: _location == 'Mi negocio / Locación'
+            ? _selectedLocation?.latitude
+            : null,
+        longitude: _location == 'Mi negocio / Locación'
+            ? _selectedLocation?.longitude
+            : null,
+        logistics: _logisticsController.text.trim(),
       );
+      final manualRepository = widget.serviceRequestRepository;
+      if (manualRepository != null) {
+        final id = await manualRepository.createRequest(
+          widget.businessId,
+          request,
+        );
+        if (mounted) setState(() => _manualRequestId = id);
+        return;
+      }
+      final checkout = await widget.repository.createCheckout(request);
       if (!await widget.repository.openCheckout(checkout.checkoutUrl)) {
         throw StateError('No se pudo abrir el portal de pago de Wompi.');
       }
@@ -1139,7 +1372,13 @@ class _BookingScreenState extends State<BookingScreen> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        SnackBar(content: Text('No se pudo iniciar el pago: $message')),
+        SnackBar(
+          content: Text(
+            widget.serviceRequestRepository == null
+                ? 'No se pudo iniciar el pago: $message'
+                : 'No se pudo enviar la solicitud: $message',
+          ),
+        ),
       );
   }
 
@@ -1255,7 +1494,14 @@ class _BookingHeader extends StatelessWidget {
                   ),
                 ),
                 const Spacer(),
-                const Text('🦅', style: TextStyle(fontSize: 22)),
+                Image.asset(
+                  'assets/images/reflexcam_logo.png',
+                  key: const ValueKey('booking-logo'),
+                  width: 28,
+                  height: 28,
+                  fit: BoxFit.contain,
+                  excludeFromSemantics: true,
+                ),
                 const SizedBox(width: 6),
                 const Text(
                   'REFLEXCAM',
@@ -1619,6 +1865,231 @@ class _StudioMapPreview extends StatelessWidget {
   }
 }
 
+class _LocationMap extends StatefulWidget {
+  const _LocationMap({
+    required this.location,
+    this.onLocationChanged,
+    super.key,
+  });
+
+  final LatLng? location;
+  final ValueChanged<LatLng>? onLocationChanged;
+
+  @override
+  State<_LocationMap> createState() => _LocationMapState();
+}
+
+class _LocationMapState extends State<_LocationMap> {
+  final _controller = MapController();
+  bool _usingLocation = false;
+  bool _tileError = false;
+  int _tileVersion = 0;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _useCurrentLocation() async {
+    setState(() => _usingLocation = true);
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        throw StateError('Activa los servicios de ubicación del dispositivo.');
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied) {
+        throw StateError(
+          'Se necesita permiso de ubicación para usar esta opción.',
+        );
+      }
+      if (permission == LocationPermission.deniedForever) {
+        throw StateError(
+          'El permiso está bloqueado. Habilítalo en la configuración de la aplicación.',
+        );
+      }
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
+        ),
+      );
+      if (!mounted) return;
+      final location = LatLng(position.latitude, position.longitude);
+      widget.onLocationChanged?.call(location);
+      _controller.move(location, 16);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) setState(() => _usingLocation = false);
+    }
+  }
+
+  Future<void> _openAttribution() async {
+    try {
+      final opened = await launchUrl(
+        Uri.https('www.openstreetmap.org', '/copyright'),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!opened) {
+        throw StateError('No se pudo abrir la información del mapa.');
+      }
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('No se pudo abrir la información del mapa: $error'),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final location = widget.location;
+    final editable = widget.onLocationChanged != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: SizedBox(
+            height: editable ? 230 : 170,
+            child: Stack(
+              children: [
+                FlutterMap(
+                  key: ValueKey(
+                    editable ? 'booking-map' : 'booking-map-preview',
+                  ),
+                  mapController: _controller,
+                  options: MapOptions(
+                    initialCenter: location ?? const LatLng(4.711, -74.0721),
+                    initialZoom: location == null ? 11 : 16,
+                    maxZoom: 19,
+                    interactionOptions: InteractionOptions(
+                      flags: editable
+                          ? InteractiveFlag.all
+                          : InteractiveFlag.none,
+                    ),
+                    onTap: editable
+                        ? (_, point) => widget.onLocationChanged!(point)
+                        : null,
+                  ),
+                  children: [
+                    TileLayer(
+                      key: ValueKey(_tileVersion),
+                      urlTemplate:
+                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName: 'com.reflexcamstudio.app',
+                      evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
+                      errorTileCallback: (_, _, _) {
+                        if (mounted && !_tileError) {
+                          setState(() => _tileError = true);
+                        }
+                      },
+                    ),
+                    if (location != null)
+                      MarkerLayer(
+                        markers: [
+                          Marker(
+                            point: location,
+                            width: 40,
+                            height: 40,
+                            alignment: Alignment.topCenter,
+                            child: const Icon(
+                              Icons.location_pin,
+                              color: ReflexColors.orange,
+                              size: 40,
+                            ),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+                Positioned(
+                  bottom: 0,
+                  right: 0,
+                  child: Material(
+                    color: Colors.white,
+                    child: InkWell(
+                      onTap: _openAttribution,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 3,
+                        ),
+                        child: Text(
+                          '© OpenStreetMap contributors',
+                          style: TextStyle(color: Colors.black, fontSize: 10),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (editable)
+                  Positioned(
+                    top: 10,
+                    right: 10,
+                    child: FilledButton.icon(
+                      key: const ValueKey('booking-current-location'),
+                      onPressed: _usingLocation ? null : _useCurrentLocation,
+                      icon: const Icon(Icons.my_location_rounded, size: 16),
+                      label: Text(
+                        _usingLocation ? 'Buscando...' : 'Usar mi ubicación',
+                      ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: ReflexColors.surface,
+                        foregroundColor: ReflexColors.text,
+                        textStyle: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (editable)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              location == null
+                  ? 'Toca el mapa para marcar el lugar del trabajo.'
+                  : 'Ubicación: ${location.latitude.toStringAsFixed(5)}, ${location.longitude.toStringAsFixed(5)}',
+              style: const TextStyle(color: ReflexColors.muted, fontSize: 11),
+            ),
+          ),
+        if (_tileError)
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'No se pudo cargar parte del mapa. Revisa tu conexión.',
+                  style: TextStyle(color: ReflexColors.muted, fontSize: 11),
+                ),
+              ),
+              TextButton(
+                onPressed: () => setState(() {
+                  _tileError = false;
+                  _tileVersion++;
+                }),
+                child: const Text('Reintentar'),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
 class _ExternalLocationSummary extends StatelessWidget {
   const _ExternalLocationSummary({required this.location});
 
@@ -1640,7 +2111,7 @@ class _ExternalLocationSummary extends StatelessWidget {
           Expanded(
             child: Text(
               selectedLocation == null
-                  ? 'No se ha marcado una ubicación.'
+                  ? 'Se utilizará la dirección indicada.'
                   : 'Punto marcado: ${selectedLocation.latitude.toStringAsFixed(5)}, ${selectedLocation.longitude.toStringAsFixed(5)}',
               style: const TextStyle(
                 color: ReflexColors.text,
@@ -1767,7 +2238,11 @@ class _ServiceOption extends StatelessWidget {
                           runSpacing: 5,
                           children: [
                             TagPill(service.tag),
-                            if (service == _BookingScreenState._services.first)
+                            if (_BookingScreenState
+                                    ._fallbackServices
+                                    .isNotEmpty &&
+                                service ==
+                                    _BookingScreenState._fallbackServices.first)
                               const TagPill('TOP CHOICE'),
                           ],
                         ),
@@ -2075,6 +2550,51 @@ class _PriceRow extends StatelessWidget {
       ],
     );
   }
+}
+
+class _ManualConfirmation extends StatelessWidget {
+  const _ManualConfirmation({
+    required this.onComplete,
+    required this.onSendAnother,
+  });
+
+  final VoidCallback onComplete;
+  final VoidCallback onSendAnother;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.check_circle_outline,
+            color: ReflexColors.orange,
+            size: 60,
+          ),
+          const SizedBox(height: 20),
+          Text(
+            'Solicitud enviada',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Reflexcam revisará tu solicitud y publicará una respuesta en Mis solicitudes. La fecha y el pago aún no están confirmados.',
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 22),
+          PrimaryButton(label: 'VOLVER AL INICIO', onPressed: onComplete),
+          const SizedBox(height: 10),
+          TextButton(
+            key: const Key('send-another-request'),
+            onPressed: onSendAnother,
+            child: const Text('ENVIAR OTRA SOLICITUD'),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 class _ConfirmationScreen extends StatelessWidget {

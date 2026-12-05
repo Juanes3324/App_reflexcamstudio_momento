@@ -2,12 +2,19 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 import '../widgets/reflex_widgets.dart';
+import '../services/admin_repository.dart';
 
 class ServicesScreen extends StatefulWidget {
-  const ServicesScreen({required this.onBook, required this.onBack, super.key});
+  const ServicesScreen({
+    required this.onBook,
+    required this.onBack,
+    required this.repository,
+    super.key,
+  });
 
   final VoidCallback onBook;
   final VoidCallback onBack;
+  final AdminRepository repository;
 
   @override
   State<ServicesScreen> createState() => _ServicesScreenState();
@@ -16,68 +23,8 @@ class ServicesScreen extends StatefulWidget {
 class _ServicesScreenState extends State<ServicesScreen> {
   String _query = '';
 
-  static const _services = [
-    _StudioService(
-      category: 'Producto · Estudio',
-      title: 'Fotografía de Producto & Branding',
-      description: 'Imágenes para ecommerce, catálogo y redes con iluminación profesional y retoque.',
-      price: '\$350.000',
-      image: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=1000&q=85',
-      turnaround: '30 fotos retocadas',
-    ),
-    _StudioService(
-      category: 'Audiovisual',
-      title: 'Video Promocional & Reels',
-      description: 'Producción audiovisual y reels verticales listos para tus plataformas.',
-      price: '\$200.000',
-      image: 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?auto=format&fit=crop&w=1000&q=85',
-      turnaround: '3 formatos editados',
-    ),
-    _StudioService(
-      category: 'Multicámara',
-      title: 'Cobertura de Evento',
-      description: 'Registro documental de congresos, pasarelas y lanzamientos de producto.',
-      price: '\$250.000',
-      image: 'https://images.unsplash.com/photo-1503095396549-807759245b35?auto=format&fit=crop&w=1000&q=85',
-      turnaround: 'Galería digital rápida',
-    ),
-    _StudioService(
-      category: 'Director de arte',
-      title: 'Lookbook & Moda Editorial',
-      description: 'Dirección de arte, modelos y estilismo en locaciones para tu colección.',
-      price: '\$250.000',
-      image: 'https://images.unsplash.com/photo-1529139574466-a303027c1d8b?auto=format&fit=crop&w=1000&q=85',
-      turnaround: 'Full production pack',
-    ),
-    _StudioService(
-      category: 'Diseño gráfico',
-      title: 'Branding o re-branding de marca',
-      description:
-          'Identidad visual, estrategia y contenido fotográfico para tu marca.',
-      price: '\$1.600.000',
-      image: 'https://images.unsplash.com/photo-1490481651871-ab68de25d43d?auto=format&fit=crop&w=1000&q=85',
-      turnaround: 'Entrega en 16 días',
-    ),
-    _StudioService(
-      category: 'Video 4K / 60p',
-      title: 'Cinefotografía & contenido audiovisual',
-      description:
-          'Producción cinematográfica para proyectos que necesitan contar más.',
-      price: '\$400.000',
-      image: 'https://images.unsplash.com/photo-1485846234645-a62644f84728?auto=format&fit=crop&w=1000&q=85',
-      turnaround: 'Log & LUT',
-    ),
-  ];
-
   @override
   Widget build(BuildContext context) {
-    final filteredServices = _services.where((service) {
-      final query = _query.trim().toLowerCase();
-      return query.isEmpty ||
-          service.title.toLowerCase().contains(query) ||
-          service.category.toLowerCase().contains(query);
-    }).toList();
-
     return CustomScrollView(
       key: const PageStorageKey('services-screen'),
       slivers: [
@@ -211,26 +158,68 @@ class _ServicesScreenState extends State<ServicesScreen> {
         ),
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
-          sliver: filteredServices.isEmpty
-              ? const SliverToBoxAdapter(
+          sliver: StreamBuilder<List<AdminService>>(
+            stream: widget.repository.watchActiveServices(),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return const SliverToBoxAdapter(
                   child: Padding(
                     padding: EdgeInsets.symmetric(vertical: 38),
                     child: Text(
-                      'No encontramos servicios para esa búsqueda.',
+                      'No se pudieron cargar los servicios.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: ReflexColors.muted, fontSize: 14),
+                      style: TextStyle(color: ReflexColors.muted),
                     ),
                   ),
-                )
-              : SliverList.separated(
-                  itemCount: filteredServices.length,
-                  separatorBuilder: (context, index) =>
-                      const SizedBox(height: 15),
-                  itemBuilder: (context, index) => _ServiceCard(
-                    service: filteredServices[index],
-                    onBook: widget.onBook,
+                );
+              }
+              if (snapshot.connectionState != ConnectionState.active &&
+                  snapshot.connectionState != ConnectionState.done) {
+                return const SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(vertical: 38),
+                    child: Center(
+                      child: CircularProgressIndicator(
+                        color: ReflexColors.orange,
+                      ),
+                    ),
                   ),
+                );
+              }
+              final query = _query.trim().toLowerCase();
+              final filteredServices = (snapshot.data ?? []).where((service) {
+                return query.isEmpty ||
+                    service.title.toLowerCase().contains(query) ||
+                    service.category.toLowerCase().contains(query);
+              }).toList();
+              if (filteredServices.isEmpty) {
+                return SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 38),
+                    child: Text(
+                      query.isEmpty
+                          ? 'El catálogo aún no tiene servicios publicados.'
+                          : 'No encontramos servicios para esa búsqueda.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: ReflexColors.muted,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ),
+                );
+              }
+              return SliverList.separated(
+                itemCount: filteredServices.length,
+                separatorBuilder: (context, index) =>
+                    const SizedBox(height: 15),
+                itemBuilder: (context, index) => _ServiceCard(
+                  service: filteredServices[index],
+                  onBook: widget.onBook,
                 ),
+              );
+            },
+          ),
         ),
       ],
     );
@@ -263,28 +252,10 @@ class _HeaderButton extends StatelessWidget {
   }
 }
 
-class _StudioService {
-  const _StudioService({
-    required this.category,
-    required this.title,
-    required this.description,
-    required this.price,
-    required this.image,
-    required this.turnaround,
-  });
-
-  final String category;
-  final String title;
-  final String description;
-  final String price;
-  final String image;
-  final String turnaround;
-}
-
 class _ServiceCard extends StatelessWidget {
   const _ServiceCard({required this.service, required this.onBook});
 
-  final _StudioService service;
+  final AdminService service;
   final VoidCallback onBook;
 
   @override
@@ -295,7 +266,7 @@ class _ServiceCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           PhotoCover(
-            url: service.image,
+            url: service.imageUrl,
             height: 164,
             overlay: Align(
               alignment: Alignment.topLeft,
@@ -322,7 +293,7 @@ class _ServiceCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'Desde ${service.price}',
+                  'Desde \$${service.price}',
                   style: const TextStyle(
                     color: ReflexColors.orangeLight,
                     fontSize: 14,
@@ -355,7 +326,9 @@ class _ServiceCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    service.turnaround,
+                    service.deliverable.isEmpty
+                        ? 'Entregable por confirmar'
+                        : service.deliverable,
                     style: const TextStyle(
                       color: ReflexColors.text,
                       fontSize: 12,

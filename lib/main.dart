@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'firebase_options.dart';
 import 'reflexcam_app.dart';
+import 'screens/startup_animation.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,6 +18,7 @@ class FirebaseBootstrap extends StatefulWidget {
 }
 
 class _FirebaseBootstrapState extends State<FirebaseBootstrap> {
+  bool _animationComplete = false;
   late final Future<FirebaseApp> _initialization = Future<FirebaseApp>.sync(
     () =>
         Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform),
@@ -52,6 +54,15 @@ class _FirebaseBootstrapState extends State<FirebaseBootstrap> {
                   ),
                 ),
               ),
+            ),
+          );
+        }
+
+        if (!_animationComplete) {
+          return MaterialApp(
+            debugShowCheckedModeBanner: false,
+            home: StartupAnimation(
+              onComplete: () => setState(() => _animationComplete = true),
             ),
           );
         }

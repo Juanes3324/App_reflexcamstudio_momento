@@ -2,6 +2,41 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 
+class ClientMotionScope extends InheritedWidget {
+  const ClientMotionScope({required super.child, super.key});
+
+  static bool enabledOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ClientMotionScope>() != null &&
+      !MediaQuery.disableAnimationsOf(context);
+
+  @override
+  bool updateShouldNotify(ClientMotionScope oldWidget) => false;
+}
+
+class ClientCardEntrance extends StatelessWidget {
+  const ClientCardEntrance({required this.child, super.key});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = ClientMotionScope.enabledOf(context);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: enabled ? 0 : 1, end: 1),
+      duration: enabled ? const Duration(milliseconds: 260) : Duration.zero,
+      curve: Curves.easeOutCubic,
+      child: child,
+      builder: (context, value, child) => Opacity(
+        opacity: 0.9 + value * 0.1,
+        child: Transform.translate(
+          offset: Offset(0, (1 - value) * 5),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
 class ScreenHeader extends StatelessWidget {
   const ScreenHeader({
     required this.eyebrow,
@@ -71,7 +106,7 @@ class Eyebrow extends StatelessWidget {
   }
 }
 
-class PrimaryButton extends StatelessWidget {
+class PrimaryButton extends StatefulWidget {
   const PrimaryButton({
     required this.label,
     required this.onPressed,
@@ -86,15 +121,34 @@ class PrimaryButton extends StatelessWidget {
   final double height;
 
   @override
+  State<PrimaryButton> createState() => _PrimaryButtonState();
+}
+
+class _PrimaryButtonState extends State<PrimaryButton> {
+  final _pointers = <int>{};
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!ClientMotionScope.enabledOf(context)) _pointers.clear();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return SizedBox(
+    final motionEnabled = ClientMotionScope.enabledOf(context);
+    final button = SizedBox(
       width: double.infinity,
-      height: height,
+      height: widget.height,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
+        duration:
+            context.dependOnInheritedWidgetOfExactType<ClientMotionScope>() !=
+                    null &&
+                MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(17),
-          boxShadow: onPressed == null
+          boxShadow: widget.onPressed == null
               ? null
               : [
                   BoxShadow(
@@ -106,7 +160,7 @@ class PrimaryButton extends StatelessWidget {
                 ],
         ),
         child: FilledButton(
-          onPressed: onPressed,
+          onPressed: widget.onPressed,
           style: FilledButton.styleFrom(
             backgroundColor: ReflexColors.orange,
             foregroundColor: const Color(0xFF17120E),
@@ -124,7 +178,7 @@ class PrimaryButton extends StatelessWidget {
             children: [
               Flexible(
                 child: Text(
-                  label,
+                  widget.label,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 14,
@@ -133,13 +187,34 @@ class PrimaryButton extends StatelessWidget {
                   ),
                 ),
               ),
-              if (icon != null) ...[
+              if (widget.icon != null) ...[
                 const SizedBox(width: 8),
-                Icon(icon, size: 19),
+                Icon(widget.icon, size: 19),
               ],
             ],
           ),
         ),
+      ),
+    );
+    return Listener(
+      onPointerDown: motionEnabled
+          ? (event) => setState(() => _pointers.add(event.pointer))
+          : null,
+      onPointerUp: motionEnabled
+          ? (event) => setState(() => _pointers.remove(event.pointer))
+          : null,
+      onPointerCancel: motionEnabled
+          ? (event) => setState(() => _pointers.remove(event.pointer))
+          : null,
+      child: AnimatedScale(
+        scale: motionEnabled && widget.onPressed != null && _pointers.isNotEmpty
+            ? 0.98
+            : 1,
+        duration: motionEnabled
+            ? const Duration(milliseconds: 120)
+            : Duration.zero,
+        curve: Curves.easeOut,
+        child: button,
       ),
     );
   }
@@ -161,14 +236,16 @@ class SurfaceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: ReflexColors.surface,
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: borderColor, width: 0.8),
+    return ClientCardEntrance(
+      child: Container(
+        padding: padding,
+        decoration: BoxDecoration(
+          color: ReflexColors.surface,
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: borderColor, width: 0.8),
+        ),
+        child: child,
       ),
-      child: child,
     );
   }
 }

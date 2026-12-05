@@ -1,4 +1,14 @@
-import 'package:cloud_functions/cloud_functions.dart';
+import 'dart:typed_data';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+
+class GalleryPhoto {
+  const GalleryPhoto({required this.id, required this.bytes});
+
+  final String id;
+  final Uint8List bytes;
+}
 
 class GallerySession {
   const GallerySession({
@@ -13,7 +23,7 @@ class GallerySession {
   final String title;
   final String category;
   final DateTime? scheduledAt;
-  final List<Uri> photos;
+  final List<GalleryPhoto> photos;
 
   String get dateLabel {
     final date = scheduledAt;
@@ -29,58 +39,78 @@ abstract interface class GalleryRepository {
 }
 
 class FirebaseGalleryRepository implements GalleryRepository {
-  FirebaseGalleryRepository({FirebaseFunctions? functions})
-    : _functions =
-          functions ??
-          FirebaseFunctions.instanceFor(region: 'southamerica-east1');
+  FirebaseGalleryRepository({FirebaseFirestore? firestore, FirebaseAuth? auth})
+    : _firestore = firestore ?? FirebaseFirestore.instance,
+      _auth = auth ?? FirebaseAuth.instance;
 
-  final FirebaseFunctions _functions;
+  final FirebaseFirestore _firestore;
+  final FirebaseAuth _auth;
 
   @override
   Future<List<GallerySession>> listMyGalleries() async {
-    final response = await _functions.httpsCallable('listMyGalleries').call();
-    final result = Map<String, dynamic>.from(response.data as Map);
-    final galleries = result['galleries'];
-    if (galleries is! List) {
-      throw StateError(
-        'La respuesta de galerías no tiene el formato esperado.',
-      );
+    final uid = _auth.currentUser?.uid;
+    if (uid == null) throw StateError('Inicia sesión para ver tus galerías.');
+
+    final profile = await _firestore.collection('userProfiles').doc(uid).get();
+    if (!profile.exists) throw StateError('El perfil no está disponible.');
+    final businessId = profile.data()?['businessId'] as String? ?? '';
+    if (businessId.isEmpty) return [];
+    final projects = await _firestore
+        .collection('projects')
+        .where('businessId', isEqualTo: businessId)
+        .get();
+    final grouped =
+        <String, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
+    var remaining = 120;
+    for (final project in projects.docs) {
+      if (remaining == 0) break;
+      final photos = await _firestore
+          .collection('galleryPhotos')
+          .where('projectId', isEqualTo: project.id)
+          .limit(remaining)
+          .get();
+      if (photos.docs.isNotEmpty) {
+        grouped[project.id] = photos.docs;
+      }
+      remaining -= photos.docs.length;
     }
 
-    return galleries.map((entry) {
-      if (entry is! Map) {
-        throw StateError('La respuesta incluye una galería no válida.');
-      }
-      final data = Map<String, dynamic>.from(entry);
-      final photos = data['photos'];
-      if (photos is! List) {
-        throw StateError('La galería no contiene una lista de fotos válida.');
-      }
-      final urls = photos.map((photo) {
-        if (photo is! Map || photo['url'] is! String) {
-          throw StateError('La galería contiene una URL no válida.');
-        }
-        final uri = Uri.tryParse(photo['url'] as String);
-        if (uri == null || uri.scheme != 'https') {
-          throw StateError('La galería contiene una URL no segura.');
-        }
-        return uri;
-      }).toList();
-      final scheduledAt = DateTime.tryParse(
-        data['scheduledAt'] as String? ?? '',
+    final sessions = <GallerySession>[];
+    for (final entry in grouped.entries) {
+      final docs = entry.value
+        ..sort((a, b) {
+          final left = a.data()['createdAt'];
+          final right = b.data()['createdAt'];
+          if (left is Timestamp && right is Timestamp) {
+            return right.compareTo(left);
+          }
+          return 0;
+        });
+      final first = docs.first.data();
+      final photos = <GalleryPhoto>[
+        for (final doc in docs)
+          if (doc.data()['image'] is Blob)
+            GalleryPhoto(
+              id: doc.id,
+              bytes: (doc.data()['image'] as Blob).bytes,
+            ),
+      ];
+      final created = first['createdAt'];
+      sessions.add(
+        GallerySession(
+          bookingId: entry.key,
+          title: first['projectTitle'] as String? ?? 'Proyecto Reflexcam',
+          category: first['category'] as String? ?? 'Fotografía',
+          scheduledAt: created is Timestamp ? created.toDate() : null,
+          photos: List<GalleryPhoto>.unmodifiable(photos),
+        ),
       );
-      if (data['bookingId'] is! String ||
-          data['title'] is! String ||
-          data['category'] is! String) {
-        throw StateError('La galería contiene datos incompletos.');
-      }
-      return GallerySession(
-        bookingId: data['bookingId'] as String,
-        title: data['title'] as String,
-        category: data['category'] as String,
-        scheduledAt: scheduledAt,
-        photos: List<Uri>.unmodifiable(urls),
-      );
-    }).toList();
+    }
+    sessions.sort(
+      (a, b) => (b.scheduledAt ?? DateTime(0)).compareTo(
+        a.scheduledAt ?? DateTime(0),
+      ),
+    );
+    return sessions;
   }
 }

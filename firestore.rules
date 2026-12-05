@@ -2,10 +2,746 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function profilePath(uid) {
+      return /databases/$(database)/documents/userProfiles/$(uid);
+    }
+
+    function hasRole(role) {
+      return signedIn()
+        && exists(profilePath(request.auth.uid))
+        && get(profilePath(request.auth.uid)).data.role == role;
+    }
+
+    function hasAnyRole(roles) {
+      return signedIn()
+        && exists(profilePath(request.auth.uid))
+        && get(profilePath(request.auth.uid)).data.role in roles;
+    }
+
+    function isActive() {
+      return signedIn()
+        && (
+          !exists(profilePath(request.auth.uid))
+          || get(profilePath(request.auth.uid)).data.active != false
+        );
+    }
+
+    function canManageServices() {
+      return isActive()
+        && hasAnyRole(['super_admin', 'admin', 'service_manager']);
+    }
+
+    function canManageUsers() {
+      return isActive()
+        && hasAnyRole(['super_admin', 'admin', 'user_manager']);
+    }
+
+    function canManageProjects() {
+      return isActive()
+        && hasAnyRole(['super_admin', 'admin', 'project_manager']);
+    }
+
+    function canViewAudit() {
+      return isActive() && hasAnyRole(['super_admin', 'admin']);
+    }
+
+    function validService(data) {
+      return data.keys().hasOnly([
+          'title',
+          'category',
+          'description',
+          'price',
+          'imageUrl',
+          'deliverable',
+          'active',
+          'archived',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 180
+        && data.category is string
+        && data.category.size() > 0
+        && data.category.size() <= 100
+        && data.description is string
+        && data.description.size() > 0
+        && data.description.size() <= 2000
+        && data.price is int
+        && data.price >= 0
+        && data.imageUrl is string
+        && data.imageUrl.size() <= 2000
+        && data.deliverable is string
+        && data.deliverable.size() <= 500
+        && data.active is bool
+        && (
+          !data.keys().hasAny(['archived'])
+          || data.archived is bool
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function validExtra(data) {
+      return data.keys().hasOnly([
+          'title',
+          'price',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 180
+        && data.price is int
+        && data.price >= 0
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function myBusinessId() {
+      return exists(profilePath(request.auth.uid))
+        ? get(profilePath(request.auth.uid)).data.get('businessId', '')
+        : '';
+    }
+
+    function belongsToMyBusiness(data) {
+      return signedIn()
+        && isActive()
+        && data.get('businessId', '') is string
+        && data.get('businessId', '') != ''
+        && data.get('businessId', '') == myBusinessId();
+    }
+
+    function validBusiness(data) {
+      return data.keys().hasOnly([
+          'name',
+          'contactEmail',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 120
+        && data.contactEmail is string
+        && data.contactEmail.size() <= 180
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function validRequestIdAt(ids, index, maxLength) {
+      return ids.size() <= index
+        || (ids[index] is string && ids[index].size() > 0 && ids[index].size() <= maxLength);
+    }
+
+    function validRequestIds(ids, minimum, maxLength, unique) {
+      return ids is list
+        && ids.size() >= minimum
+        && ids.size() <= 10
+        && (!unique || ids.toSet().size() == ids.size())
+        && validRequestIdAt(ids, 0, maxLength)
+        && validRequestIdAt(ids, 1, maxLength)
+        && validRequestIdAt(ids, 2, maxLength)
+        && validRequestIdAt(ids, 3, maxLength)
+        && validRequestIdAt(ids, 4, maxLength)
+        && validRequestIdAt(ids, 5, maxLength)
+        && validRequestIdAt(ids, 6, maxLength)
+        && validRequestIdAt(ids, 7, maxLength)
+        && validRequestIdAt(ids, 8, maxLength)
+        && validRequestIdAt(ids, 9, maxLength);
+    }
+
+    function validRequestLocation(location) {
+      return location is map
+        && location.keys().hasOnly(['type', 'address', 'latitude', 'longitude'])
+        && location.type in ['studio', 'external']
+        && location.address is string
+        && location.address.size() <= 500
+        && (location.keys().hasAny(['latitude']) == location.keys().hasAny(['longitude']))
+        && (
+          !location.keys().hasAny(['latitude'])
+          || (
+            (location.latitude is int || location.latitude is float)
+            && location.latitude >= -90 && location.latitude <= 90
+            && (location.longitude is int || location.longitude is float)
+            && location.longitude >= -180 && location.longitude <= 180
+          )
+        )
+        && (location.type == 'studio' || location.address.size() > 0 || location.keys().hasAny(['latitude']));
+    }
+
+    function isValidRole(role) {
+      return role in [
+        'super_admin',
+        'admin',
+        'service_manager',
+        'user_manager',
+        'project_manager',
+        'customer'
+      ];
+    }
+
+    function canGrantRole(uid, role) {
+      let targetPath = profilePath(uid);
+      let targetRole = exists(targetPath)
+        ? get(targetPath).data.role
+        : 'customer';
+      return canManageUsers()
+        && request.auth.uid != uid
+        && isValidRole(role)
+        && (
+          hasRole('super_admin')
+          || (
+            hasRole('admin')
+            && role in ['customer', 'service_manager', 'project_manager']
+          )
+          || (hasRole('user_manager') && role == 'customer')
+        )
+        && (
+          targetRole in ['super_admin', 'admin', 'user_manager']
+          ? hasRole('super_admin')
+          : true
+        )
+        && (role != 'super_admin' || hasRole('super_admin'));
+    }
+
+    function canManageAccount(uid) {
+      let targetPath = profilePath(uid);
+      let targetRole = exists(targetPath)
+        ? get(targetPath).data.role
+        : 'customer';
+      return canManageUsers()
+        && request.auth.uid != uid
+        && (
+          targetRole in ['super_admin', 'admin', 'user_manager']
+          ? hasRole('super_admin')
+          : true
+        );
+    }
+
+    function validStandardPhase(phase, id, title, order, threshold, progress) {
+      return phase.id == id
+        && phase.title == title
+        && phase.order == order
+        && phase.status == (
+          progress > threshold || progress == 10000
+            ? 'completed'
+            : progress == threshold ? 'in_progress' : 'pending'
+        );
+    }
+
+    function validStandardTimeline(data) {
+      let progressByPhase = {
+        'phase_1': 0,
+        'phase_2': 1429,
+        'phase_3': 2857,
+        'phase_4': 4286,
+        'phase_5': 5714,
+        'phase_6': 7143,
+        'phase_7': 8571,
+        'phase_8': 10000
+      };
+      return data.progressBasisPoints is int
+        && data.currentPhaseId in progressByPhase
+        && data.progressBasisPoints == progressByPhase[data.currentPhaseId]
+        && data.phases is list
+        && data.phases.size() == 8
+        && data.status == (data.progressBasisPoints == 10000 ? 'completed' : 'active')
+        && validStandardPhase(data.phases[0], 'phase_1', 'Solicitud recibida', 1, 0, data.progressBasisPoints)
+        && validStandardPhase(data.phases[1], 'phase_2', 'Cotización y aprobación', 2, 1429, data.progressBasisPoints)
+        && validStandardPhase(data.phases[2], 'phase_3', 'Planificación', 3, 2857, data.progressBasisPoints)
+        && validStandardPhase(data.phases[3], 'phase_4', 'Producción audiovisual', 4, 4286, data.progressBasisPoints)
+        && validStandardPhase(data.phases[4], 'phase_5', 'Edición y postproducción', 5, 5714, data.progressBasisPoints)
+        && validStandardPhase(data.phases[5], 'phase_6', 'Revisión', 6, 7143, data.progressBasisPoints)
+        && validStandardPhase(data.phases[6], 'phase_7', 'Entrega final', 7, 8571, data.progressBasisPoints)
+        && validStandardPhase(data.phases[7], 'phase_8', 'Proyecto finalizado', 8, 10000, data.progressBasisPoints);
+    }
+
+    function validProject(data) {
+      return data.keys().hasOnly([
+          'bookingId',
+          'clientUid',
+          'businessId',
+          'title',
+          'status',
+          'currentPhaseId',
+          'progressBasisPoints',
+          'lastAuditId',
+          'lastHistoryId',
+          'timelineBackupId',
+          'phases',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.bookingId is string
+        && data.clientUid is string
+        && data.get('businessId', '') is string
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 180
+        && validStandardTimeline(data)
+        && (
+          !data.keys().hasAny(['timelineBackupId'])
+          || (data.timelineBackupId is string && data.timelineBackupId.size() > 0)
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function validProjectCreate(projectId, data) {
+      let clientPath = profilePath(data.clientUid);
+      let bookingPath = /databases/$(database)/documents/bookings/$(projectId);
+      return validProject(data)
+        && data.progressBasisPoints == 0
+        && !data.keys().hasAny(['timelineBackupId', 'lastAuditId', 'lastHistoryId'])
+        && (
+          (
+            data.bookingId == projectId
+            && data.get('businessId', '') == ''
+            && exists(bookingPath)
+            && get(bookingPath).data.userId == data.clientUid
+            && get(bookingPath).data.payment is map
+            && get(bookingPath).data.payment.status == 'approved'
+          )
+          || (
+            data.bookingId == ''
+            && exists(clientPath)
+            && get(clientPath).data.role == 'customer'
+            && get(clientPath).data.active != false
+            && data.get('businessId', '') != ''
+            && get(clientPath).data.get('businessId', '') == data.businessId
+            && exists(/databases/$(database)/documents/businesses/$(data.businessId))
+            && get(/databases/$(database)/documents/businesses/$(data.businessId)).data.active == true
+          )
+        );
+    }
+
+    match /services/{serviceId} {
+      allow read: if resource.data.active == true || canManageServices();
+      allow create: if canManageServices()
+        && validService(request.resource.data);
+      allow update: if canManageServices()
+        && validService(request.resource.data)
+        && (
+          !resource.data.keys().hasAny(['createdAt'])
+          || request.resource.data.createdAt == resource.data.createdAt
+        );
+      allow delete: if false;
+    }
+
+    match /extras/{extraId} {
+      allow read: if resource.data.active == true || canManageServices();
+      allow create: if canManageServices() && validExtra(request.resource.data);
+      allow update: if canManageServices()
+        && validExtra(request.resource.data)
+        && (
+          !resource.data.keys().hasAny(['createdAt'])
+          || request.resource.data.createdAt == resource.data.createdAt
+        );
+      allow delete: if canManageServices();
+    }
+
+    match /businesses/{businessId} {
+      allow read: if canManageUsers()
+        || canManageProjects()
+        || (
+          signedIn()
+          && isActive()
+          && myBusinessId() == businessId
+        );
+      allow create: if canManageUsers()
+        && validBusiness(request.resource.data);
+      allow update: if canManageUsers()
+        && validBusiness(request.resource.data)
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if false;
+    }
+
+    match /userProfiles/{uid} {
+      allow read: if signedIn()
+        && (
+          request.auth.uid == uid
+          || canManageUsers()
+          || (canManageProjects() && resource.data.role == 'customer')
+        );
+
+      allow create: if signedIn()
+        && isActive()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly([
+          'email',
+          'displayName',
+          'requestedBusinessName',
+          'phoneNumber',
+          'role',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.role == 'customer'
+        && request.resource.data.active == true
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp
+        && (
+          !request.resource.data.keys().hasAny(['email'])
+          || (
+            request.resource.data.email is string
+            && request.resource.data.email == request.auth.token.email
+          )
+        )
+        && (
+          !request.resource.data.keys().hasAny(['displayName'])
+          || (
+            request.resource.data.displayName is string
+            && request.resource.data.displayName.size() <= 180
+          )
+        )
+        && (
+          !request.resource.data.keys().hasAny(['requestedBusinessName'])
+          || (
+            request.resource.data.requestedBusinessName is string
+            && request.resource.data.requestedBusinessName.size() > 0
+            && request.resource.data.requestedBusinessName.size() <= 120
+          )
+        )
+        && (
+          !request.resource.data.keys().hasAny(['phoneNumber'])
+          || (
+            request.resource.data.phoneNumber is string
+            && request.resource.data.phoneNumber.size() <= 40
+          )
+        );
+
+      allow update: if signedIn()
+        && isActive()
+        && (
+          (
+            request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['email', 'displayName', 'phoneNumber', 'updatedAt'])
+            && (
+              !request.resource.data.keys().hasAny(['email'])
+              || request.resource.data.email == request.auth.token.email
+            )
+            && (
+              !request.resource.data.keys().hasAny(['displayName'])
+              || (
+                request.resource.data.displayName is string
+                && request.resource.data.displayName.size() <= 180
+              )
+            )
+            && (
+              !request.resource.data.keys().hasAny(['phoneNumber'])
+              || (
+                request.resource.data.phoneNumber is string
+                && request.resource.data.phoneNumber.size() <= 40
+              )
+            )
+          )
+          || (
+            canGrantRole(uid, request.resource.data.role)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['role', 'updatedAt'])
+          )
+          || (
+            canManageAccount(uid)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['active', 'updatedAt'])
+            && request.resource.data.active is bool
+          )
+          || (
+            canManageAccount(uid)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['businessId', 'updatedAt'])
+            && request.resource.data.businessId is string
+            && (
+              request.resource.data.businessId == ''
+              || exists(
+                /databases/$(database)/documents/businesses/$(request.resource.data.businessId)
+              )
+            )
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /projects/{projectId} {
+      allow read: if canManageProjects()
+        || belongsToMyBusiness(resource.data);
+      allow create: if canManageProjects()
+        && validProjectCreate(projectId, request.resource.data);
+      allow update: if canManageProjects()
+        && (
+          (
+            resource.data.get('businessId', '') == ''
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['businessId', 'updatedAt'])
+            && request.resource.data.businessId is string
+            && request.resource.data.businessId != ''
+            && request.resource.data.updatedAt is timestamp
+            && exists(/databases/$(database)/documents/businesses/$(request.resource.data.businessId))
+            && get(/databases/$(database)/documents/businesses/$(request.resource.data.businessId)).data.active == true
+          )
+          || (
+            validProject(request.resource.data)
+            && request.resource.data.bookingId == resource.data.bookingId
+            && request.resource.data.clientUid == resource.data.clientUid
+            && request.resource.data.get('businessId', '') == resource.data.get('businessId', '')
+            && request.resource.data.createdAt == resource.data.createdAt
+            && request.resource.data.lastAuditId is string
+            && request.resource.data.lastAuditId.size() > 0
+            && !exists(/databases/$(database)/documents/auditLogs/$(request.resource.data.lastAuditId))
+            && getAfter(/databases/$(database)/documents/auditLogs/$(request.resource.data.lastAuditId)).data.actorUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/auditLogs/$(request.resource.data.lastAuditId)).data.entityId == projectId
+            && getAfter(/databases/$(database)/documents/auditLogs/$(request.resource.data.lastAuditId)).data.action == (
+              resource.data.keys().hasAny(['progressBasisPoints'])
+                ? 'select_project_phase' : 'migrate_project_timeline'
+            )
+            && (
+              !resource.data.keys().hasAny(['progressBasisPoints'])
+              || request.resource.data.currentPhaseId != resource.data.currentPhaseId
+              || getAfter(/databases/$(database)/documents/auditLogs/$(request.resource.data.lastAuditId)).data.details.observation != ''
+                ? (
+                  request.resource.data.lastHistoryId is string
+                  && !exists(/databases/$(database)/documents/projects/$(projectId)/history/$(request.resource.data.lastHistoryId))
+                  && getAfter(/databases/$(database)/documents/projects/$(projectId)/history/$(request.resource.data.lastHistoryId)).data.auditId == request.resource.data.lastAuditId
+                  && getAfter(/databases/$(database)/documents/projects/$(projectId)/history/$(request.resource.data.lastHistoryId)).data.phaseId == request.resource.data.currentPhaseId
+                )
+                : request.resource.data.get('lastHistoryId', '') == resource.data.get('lastHistoryId', '')
+            )
+            && (
+              resource.data.keys().hasAny(['progressBasisPoints'])
+                ? request.resource.data.get('timelineBackupId', '') == resource.data.get('timelineBackupId', '')
+                : (
+                  request.resource.data.keys().hasAny(['timelineBackupId'])
+                  && existsAfter(/databases/$(database)/documents/projects/$(projectId)/timelineBackups/$(request.resource.data.timelineBackupId))
+                  && getAfter(/databases/$(database)/documents/projects/$(projectId)/timelineBackups/$(request.resource.data.timelineBackupId)).data.phases == resource.data.phases
+                  && getAfter(/databases/$(database)/documents/projects/$(projectId)/timelineBackups/$(request.resource.data.timelineBackupId)).data.currentPhaseId == resource.data.currentPhaseId
+                  && getAfter(/databases/$(database)/documents/projects/$(projectId)/timelineBackups/$(request.resource.data.timelineBackupId)).data.status == resource.data.status
+                )
+            )
+          )
+        );
+      allow delete: if false;
+
+      match /timelineBackups/{backupId} {
+        allow read: if canManageProjects();
+        allow create: if canManageProjects()
+          && request.resource.data.keys().hasOnly([
+            'phases', 'currentPhaseId', 'status', 'actorUid', 'createdAt'
+          ])
+          && request.resource.data.phases == get(/databases/$(database)/documents/projects/$(projectId)).data.phases
+          && request.resource.data.currentPhaseId == get(/databases/$(database)/documents/projects/$(projectId)).data.currentPhaseId
+          && request.resource.data.status == get(/databases/$(database)/documents/projects/$(projectId)).data.status
+          && request.resource.data.actorUid == request.auth.uid
+          && request.resource.data.createdAt is timestamp
+          && getAfter(/databases/$(database)/documents/projects/$(projectId)).data.timelineBackupId == backupId;
+        allow update, delete: if false;
+      }
+
+      match /history/{historyId} {
+        function validHistory(data) {
+          let index = data.phaseId == 'phase_1' ? 0
+            : data.phaseId == 'phase_2' ? 1
+            : data.phaseId == 'phase_3' ? 2
+            : data.phaseId == 'phase_4' ? 3
+            : data.phaseId == 'phase_5' ? 4
+            : data.phaseId == 'phase_6' ? 5
+            : data.phaseId == 'phase_7' ? 6
+            : data.phaseId == 'phase_8' ? 7 : -1;
+          let projectPath = /databases/$(database)/documents/projects/$(projectId);
+          let auditPath = /databases/$(database)/documents/auditLogs/$(data.auditId);
+          let before = get(projectPath).data;
+          let after = getAfter(projectPath).data;
+          let audit = getAfter(auditPath).data;
+          return index >= 0
+            && data.keys().hasOnly([
+              'phaseId', 'phaseTitle', 'previousStatus', 'status',
+              'observation', 'actorUid', 'auditId', 'createdAt'
+            ])
+            && data.actorUid == request.auth.uid
+            && data.createdAt == request.time
+            && data.auditId is string
+            && !exists(auditPath)
+            && after.lastAuditId == data.auditId
+            && audit.actorUid == request.auth.uid
+            && audit.entityId == projectId
+            && audit.action in ['select_project_phase', 'migrate_project_timeline']
+            && data.phaseTitle == after.phases[index].title
+            && data.status == after.phases[index].status
+            && data.previousStatus == (
+              before.keys().hasAny(['progressBasisPoints'])
+                ? before.phases[index].status : 'pending'
+            )
+            && data.observation == (
+              data.phaseId == after.currentPhaseId ? audit.details.observation : ''
+            )
+            && (data.previousStatus != data.status || data.observation != '');
+        }
+
+        allow read: if canManageProjects()
+          || belongsToMyBusiness(
+            get(/databases/$(database)/documents/projects/$(projectId)).data
+          );
+        allow create: if canManageProjects() && validHistory(request.resource.data);
+        allow update, delete: if false;
+      }
+    }
+
+    match /galleryPhotos/{photoId} {
+      allow read: if canManageProjects()
+        || (
+          signedIn()
+          && isActive()
+          && belongsToMyBusiness(
+            get(/databases/$(database)/documents/projects/$(resource.data.projectId)).data
+          )
+        );
+      allow create: if canManageProjects()
+        && request.resource.data.keys().hasOnly([
+          'clientUid',
+          'projectId',
+          'projectTitle',
+          'category',
+          'image',
+          'authorUid',
+          'createdAt'
+        ])
+        && request.resource.data.clientUid is string
+        && request.resource.data.projectId is string
+        && request.resource.data.projectTitle is string
+        && request.resource.data.projectTitle.size() <= 180
+        && request.resource.data.category in ['Fotografía', 'Video']
+        && request.resource.data.image is bytes
+        && request.resource.data.image.size() > 0
+        && request.resource.data.image.size() <= 900000
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.createdAt is timestamp
+        && get(/databases/$(database)/documents/projects/$(request.resource.data.projectId))
+          .data.clientUid == request.resource.data.clientUid;
+      allow update: if false;
+      allow delete: if canManageProjects();
+    }
+
+    match /auditLogs/{auditId} {
+      allow read: if canViewAudit();
+      allow create: if isActive()
+        && hasAnyRole([
+          'super_admin',
+          'admin',
+          'service_manager',
+          'user_manager',
+          'project_manager'
+        ])
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt is timestamp
+        && (
+          request.resource.data.get('action', '') != 'respond_service_request'
+          || (
+            request.resource.data.entityType == 'serviceRequest'
+            && request.resource.data.entityId is string
+            && request.resource.data.createdAt == request.time
+            && getAfter(/databases/$(database)/documents/serviceRequests/$(request.resource.data.entityId)).data.lastAuditId == auditId
+            && getAfter(/databases/$(database)/documents/serviceRequests/$(request.resource.data.entityId)).data.status == request.resource.data.details.status
+            && getAfter(/databases/$(database)/documents/serviceRequests/$(request.resource.data.entityId)).data.quoteAmount == request.resource.data.details.quoteAmount
+            && getAfter(/databases/$(database)/documents/serviceRequests/$(request.resource.data.entityId)).data.adminNote == request.resource.data.details.adminNote
+            && get(/databases/$(database)/documents/serviceRequests/$(request.resource.data.entityId)).data.status == request.resource.data.details.previousStatus
+          )
+        )
+        && (
+          !(request.resource.data.get('action', '') in ['select_project_phase', 'migrate_project_timeline'])
+          || (
+            request.resource.data.entityType == 'project'
+            && request.resource.data.entityId is string
+            && request.resource.data.createdAt == request.time
+            && getAfter(/databases/$(database)/documents/projects/$(request.resource.data.entityId)).data.lastAuditId == auditId
+            && getAfter(/databases/$(database)/documents/projects/$(request.resource.data.entityId)).data.currentPhaseId == request.resource.data.details.phaseId
+            && getAfter(/databases/$(database)/documents/projects/$(request.resource.data.entityId)).data.progressBasisPoints == request.resource.data.details.progressBasisPoints
+            && get(/databases/$(database)/documents/projects/$(request.resource.data.entityId)).data.currentPhaseId == request.resource.data.details.previousPhaseId
+            && request.resource.data.details.observation is string
+            && request.resource.data.details.observation.size() <= 2000
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /serviceRequests/{requestId} {
+      allow read: if canManageProjects() || belongsToMyBusiness(resource.data);
+      allow create: if isActive()
+        && hasRole('customer')
+        && request.resource.data.keys().hasOnly([
+          'userId', 'businessId', 'serviceIds', 'serviceTitles', 'extraIds', 'scheduledAt',
+          'location', 'logistics', 'fingerprint', 'status', 'quoteAmount',
+          'adminNote', 'createdAt', 'updatedAt', 'acceptedTermsAt'
+        ])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.businessId is string
+        && request.resource.data.businessId != ''
+        && request.resource.data.businessId == myBusinessId()
+        && get(/databases/$(database)/documents/businesses/$(request.resource.data.businessId)).data.active == true
+        && validRequestIds(request.resource.data.serviceIds, 1, 128, true)
+        && validRequestIds(request.resource.data.serviceTitles, 1, 180, false)
+        && request.resource.data.serviceTitles.size() == request.resource.data.serviceIds.size()
+        && validRequestIds(request.resource.data.extraIds, 0, 128, true)
+        && request.resource.data.scheduledAt is timestamp
+        && request.resource.data.scheduledAt > request.time
+        && validRequestLocation(request.resource.data.location)
+        && request.resource.data.logistics is string
+        && request.resource.data.logistics.size() <= 2000
+        && request.resource.data.fingerprint is string
+        && request.resource.data.fingerprint.size() <= 8000
+        && request.resource.data.status == 'pending'
+        && request.resource.data.quoteAmount == null
+        && request.resource.data.adminNote == ''
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.acceptedTermsAt == request.time;
+      allow update: if canManageProjects()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'quoteAmount', 'adminNote', 'lastAuditId', 'updatedAt'])
+        && request.resource.data.status in ['quoted', 'approved', 'rejected']
+        && (
+          (request.resource.data.status == 'rejected' && request.resource.data.quoteAmount == null)
+          || (request.resource.data.quoteAmount is int
+            && request.resource.data.quoteAmount > 0
+            && request.resource.data.quoteAmount <= 1000000000)
+        )
+        && request.resource.data.adminNote is string
+        && request.resource.data.adminNote.size() <= 2000
+        && request.resource.data.lastAuditId is string
+        && request.resource.data.lastAuditId.size() > 0
+        && !exists(/databases/$(database)/documents/auditLogs/$(request.resource.data.lastAuditId))
+        && getAfter(/databases/$(database)/documents/auditLogs/$(request.resource.data.lastAuditId)).data.actorUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/auditLogs/$(request.resource.data.lastAuditId)).data.action == 'respond_service_request'
+        && getAfter(/databases/$(database)/documents/auditLogs/$(request.resource.data.lastAuditId)).data.entityId == requestId
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
     match /bookings/{bookingId} {
-      allow read: if request.auth != null
-        && resource.data.userId == request.auth.uid;
-      allow create, update, delete: if false;
+      allow read: if signedIn()
+        && isActive()
+        && (
+          belongsToMyBusiness(resource.data)
+          || canManageProjects()
+        );
+      allow update: if canManageProjects()
+        && resource.data.get('businessId', '') == ''
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['businessId'])
+        && request.resource.data.businessId is string
+        && request.resource.data.businessId != ''
+        && getAfter(/databases/$(database)/documents/projects/$(bookingId)).data.bookingId == bookingId
+        && getAfter(/databases/$(database)/documents/projects/$(bookingId)).data.clientUid == resource.data.userId
+        && getAfter(/databases/$(database)/documents/projects/$(bookingId)).data.businessId == request.resource.data.businessId;
+      allow create, delete: if false;
     }
 
     match /{document=**} {

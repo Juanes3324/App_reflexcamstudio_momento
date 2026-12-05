@@ -43,7 +43,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
       future: _sessionsFuture,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return _buildError(snapshot.error!);
+          return _buildError();
         }
         if (snapshot.connectionState != ConnectionState.done) {
           return const Center(
@@ -65,7 +65,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
     );
   }
 
-  Widget _buildError(Object error) {
+  Widget _buildError() {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -88,10 +88,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
               ),
             ),
             const SizedBox(height: 6),
-            Text(
-              error.toString(),
+            const Text(
+              'Revisa tu conexión e inténtalo de nuevo.',
               textAlign: TextAlign.center,
-              style: const TextStyle(color: ReflexColors.muted, fontSize: 11),
+              style: TextStyle(color: ReflexColors.muted, fontSize: 12),
             ),
             const SizedBox(height: 14),
             TextButton.icon(
@@ -314,9 +314,10 @@ class _GalleryScreenState extends State<GalleryScreen> {
               ),
               itemBuilder: (context, index) => ClipRRect(
                 borderRadius: BorderRadius.circular(10),
-                child: Image.network(
-                  session.photos[index].toString(),
+                child: Image.memory(
+                  session.photos[index].bytes,
                   fit: BoxFit.cover,
+                  gaplessPlayback: true,
                   errorBuilder: (context, error, stackTrace) => Container(
                     color: ReflexColors.surfaceRaised,
                     alignment: Alignment.center,
@@ -385,8 +386,8 @@ class _SessionCard extends StatelessWidget {
                         ),
                       )
                     else
-                      Image.network(
-                        cover.toString(),
+                      Image.memory(
+                        cover.bytes,
                         fit: BoxFit.cover,
                         errorBuilder: (context, error, stackTrace) =>
                             const ColoredBox(

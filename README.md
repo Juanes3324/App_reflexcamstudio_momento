@@ -5,10 +5,16 @@ Aplicación Flutter para reservas y galerías privadas de Reflexcam.
 ## Funcionalidades conectadas
 
 - **Firebase Authentication:** registro, inicio/cierre de sesión y recuperación de contraseña con correo y clave.
-- **Cloud Firestore:** las reservas se crean desde Cloud Functions; cada cliente solo puede leer sus propias reservas. Las reglas bloquean escrituras directas desde la app.
-- **Wompi Colombia:** el servidor calcula el total desde un catálogo validado, genera el anticipo del 50% y la firma de integridad. El webhook valida el checksum y actualiza el estado del pago.
-- **Google Maps y Geolocator:** pin movible y ubicación actual puntual para trabajos en locación externa. No hay rastreo en segundo plano.
-- **Cloudinary:** las galerías se consultan desde una función autenticada. Las fotos deben ser de tipo `authenticated` y llevar la etiqueta `booking_<bookingId>`.
+- **Cloud Firestore:** catálogo, perfiles, proyectos y seguimiento persistidos. Las reglas validan las operaciones administrativas y protegen las escrituras.
+- **Panel administrativo básico:** gestión de servicios, roles, acceso de cuentas y líneas de tiempo. Puede funcionar en el plan Spark con reglas de Firestore; no requiere Cloud Functions.
+- Al iniciar sesión, los perfiles administrativos activos abren el panel directamente y los clientes abren el portal sin opción de administración. La autorización real sigue aplicándose en Firestore Rules. Esta etapa conserva los roles administrativos existentes; la exclusividad de una sola cuenta requiere una revisión y cambio de permisos posterior.
+- El portal de clientes incluye transiciones suaves, respuesta visual en botones principales, entrada de tarjetas y animación del progreso. Se respeta la preferencia del sistema para reducir las animaciones; el panel administrativo no incorpora estos efectos.
+- Al arrancar en Android o iOS se reproduce la animación del águila con sonido durante aproximadamente seis segundos, mientras Firebase se inicializa. Se puede omitir; si el sistema solicita reducir animaciones se omite automáticamente. Si no puede reproducirse, se muestra el error y se permite continuar.
+- Al retirar un servicio, se archiva y deja de ofrecerse; su registro se conserva para no romper reservas anteriores.
+- **Wompi Colombia:** cuando Cloud Functions está desplegado, el servidor calcula el total desde el catálogo, genera el anticipo del 50% y la firma de integridad. El webhook valida el checksum y actualiza el pago.
+- **Solicitudes manuales (preparado para Spark):** la app actualizada permite a cuentas con negocio aprobado enviar solicitudes en Agendar. Administración puede revisar, cotizar, aprobar o rechazar desde Solicitudes y el cliente consulta la respuesta en Mis solicitudes. El importe mostrado al enviar es orientativo: no se efectúa ningún pago ni se confirma la fecha automáticamente. Este flujo requiere desplegar las reglas propuestas; Wompi se conserva como integración futura y no está activo en este modo.
+- **Ubicación de reservas:** para una locación externa se puede escribir una dirección o marcar un punto con OpenStreetMap y Geolocator. No hay rastreo en segundo plano.
+- **Galerías (plan Spark):** el administrador sube fotos desde Proyectos (icono de foto). La app las comprime a JPEG (< 800 KB) y las guarda en la colección `galleryPhotos` de Firestore. Con las reglas propuestas, el cliente consulta únicamente las fotos de proyectos asignados a su negocio. Límite práctico: ~120 fotos por consulta y la cuota gratuita de Firestore. Cloudinary queda como opción futura con Blaze.
 
 La app conserva el diseño existente. La disponibilidad de fechas no está conectada a un calendario: una fecha/hora es una solicitud y el estudio debe confirmarla. No se debe tratar como bloqueada automáticamente.
 
@@ -17,14 +23,37 @@ La app conserva el diseño existente. La disponibilidad de fechas no está conec
 La integración usa estas colecciones:
 
 - `bookings/{bookingId}`: `userId`, servicios/adicionales, fecha solicitada, dirección/coordenadas, logística, total, anticipo, estado de reserva, estado y referencia Wompi, fechas de creación y actualización.
+- `services/{serviceId}`: catálogo persistido con título, categoría, descripción, precio, imagen, entregable y estado activo.
+- `extras/{extraId}`: adicionales persistidos con precio y estado activo.
+- `userProfiles/{uid}`: rol, permisos, estado administrativo, nombre de negocio indicado al registrarse (`requestedBusinessName`) y `businessId` asignado por administración.
+- `businesses/{businessId}`: negocio cliente (nombre, correo de contacto, activo). El nombre indicado en el registro se muestra como pendiente y no concede acceso a ningún negocio. Un administrador con `users.manage` crea el negocio y asigna la cuenta desde Admin > Negocios/Usuarios; entonces se muestra el nombre del negocio asignado en Inicio y Perfil. El cliente no puede escribir su propio `businessId`. Las cuentas registradas antes de este cambio que aún no tengan negocio muestran que no tienen uno asignado.
+- `projects/{projectId}`: proyecto asociado a un cliente, un `businessId` y, opcionalmente, a una reserva; fase actual y progreso en puntos básicos.
+- `projects/{bookingId}/history/{changeId}`: historial con estado anterior, estado nuevo, observación, responsable y fecha.
+- `projects/{projectId}/timelineBackups/{backupId}`: copia inmutable de las fases anteriores al convertir un proyecto antiguo.
+- `serviceRequests/{requestId}`: solicitud manual vinculada a `userId` y `businessId`, con servicios, fecha, ubicación, respuesta y cotización administrativa. Sus títulos son descriptivos y deben verificarse frente al catálogo antes de cotizar.
+- `auditLogs/{auditId}`: registro administrativo de cambios sensibles.
 
-Cloud Functions utiliza Admin SDK para crear y actualizar reservas. Firestore Rules permite leer un documento solo al usuario autenticado propietario y niega las escrituras del cliente. Las galerías se cargan mediante una función que valida UID y pago aprobado.
+Las operaciones administrativas del modo básico se escriben directamente en Firestore y quedan restringidas por Firestore Rules según el rol guardado en `userProfiles/{uid}`. El primer superadministrador se provisiona manualmente desde Firebase Console; la app nunca permite elevar los privilegios de la propia cuenta. Las reglas también protegen las reservas y las relaciones de proyectos/clientes.
+
+Los proyectos nuevos comienzan en 0 %. Desde Admin > Proyectos se selecciona manualmente una de ocho fases: Solicitud recibida (0 %), Cotización y aprobación (14,29 %), Planificación (28,57 %), Producción audiovisual (42,86 %), Edición y postproducción (57,14 %), Revisión (71,43 %), Entrega final (85,71 %) y Proyecto finalizado (100 %). La selección registra los cambios y observaciones en el historial; en Inicio, el cliente consulta el progreso sincronizado y puede desplegar el botón de fase actual para ver todas las fases y sus estados.
+
+Los proyectos antiguos conservan sus fases y su historial hasta que un administrador los convierta individualmente y elija una fase nueva. La conversión guarda una copia de las fases, estado y fase actual anteriores en `timelineBackups`. Antes de convertirse, el progreso se calcula según las fases antiguas completadas. Inicio muestra el progreso del proyecto del negocio actualizado más recientemente y una lista de los proyectos asignados, en ejecución o finalizados; si no hay proyectos muestra un estado vacío. El administrador crea proyectos desde Admin > Proyectos para clientes con negocio activo o asigna allí un negocio a proyectos antiguos. Las fotos se consultan por separado en Portafolio.
+
+El aislamiento por negocio está preparado localmente y **aún no está desplegado**. Con las reglas propuestas, los proyectos y fotos antiguos sin negocio asignado no serán visibles para clientes. En Admin > Proyectos, un responsable debe confirmar el negocio para cada proyecto: la asignación también habilita sus fotos y vincula su reserva cuando exista. No se asigna automáticamente a partir del negocio actual del usuario, y la selección no se puede cambiar desde la app. Las reservas antiguas sin proyecto asociado permanecen inaccesibles para clientes hasta que se revisen y vinculen. Los proyectos manuales nuevos requieren que el cliente tenga un negocio activo asignado.
+
+Las reglas de este cambio requieren que las escrituras de proyectos usen el nuevo formato. Al desplegarlas, las versiones antiguas de la app ya no podrán crear ni actualizar proyectos. La nueva app consulta proyectos por negocio y no es compatible con las reglas antiguas de lectura por usuario; coordina el despliegue de reglas y la distribución de la nueva versión. Esta etapa conserva los permisos administrativos existentes, incluidos los de responsables de proyectos autorizados.
+
+Las reglas propuestas permiten crear solicitudes solo a clientes activos con negocio aprobado y activo; un cliente no puede cambiar la respuesta ni el importe. La solicitud se puede reintentar sin duplicarla en la misma instancia de la app si se interrumpe la confirmación, pero no existe una deduplicación global entre dispositivos o reinstalaciones.
+Cada respuesta administrativa a una solicitud y cada selección o conversión de fases se guarda junto con una auditoría verificada por reglas en la misma transacción. Los registros nuevos de historial de fases se vinculan a esa transacción; esto no corrige todavía la auditoría de las demás operaciones administrativas.
+
+Cloud Functions utiliza Admin SDK para checkout, webhooks y galerías. Estas funciones requieren Blaze y sus secretos para operar; el panel administrativo básico no depende de ellas.
+El código de Functions se conserva para una posible integración futura: los métodos heredados de edición de fases rechazan proyectos con el nuevo formato para evitar desincronizar el porcentaje. Antes de activar Functions habría que adaptar y probar esos métodos y revisar nuevamente sus permisos.
 
 ## Requisitos de configuración
 
 ### 1. Firebase
 
-La configuración Flutter disponible en este checkout solo cubre Android. Habilita **Authentication > Email/Password** en Firebase Console. Crea/verifica Cloud Firestore antes de desplegar; su ubicación es irreversible. Las funciones están configuradas en `southamerica-east1`, una ubicación cercana a Colombia. Si el Firestore existente está en otra región, revisa `REGION` en `functions/src/index.ts` y la región de Functions en los repositorios Dart antes de desplegar.
+La configuración Flutter disponible en este checkout solo cubre Android. **Authentication > Email/Password ya está habilitado** para este proyecto; crea tu cuenta desde la app con la dirección que será administradora. Crea/verifica Cloud Firestore antes de desplegar; su ubicación es irreversible. Las funciones están configuradas en `southamerica-east1`, una ubicación cercana a Colombia. Si el Firestore existente está en otra región, revisa `REGION` en `functions/src/index.ts` y la región de Functions en los repositorios Dart antes de desplegar.
 
 En la terminal del proyecto, después de iniciar sesión en Firebase CLI:
 
@@ -34,17 +63,13 @@ firebase projects:list
 flutterfire configure --project=reflexcamstudioapp --platforms=android,ios,web
 ```
 
-El proyecto debe estar en el plan Blaze para Cloud Functions y Secret Manager. No se requiere una clave privada de Firebase Admin en Flutter; las funciones usan la identidad de servicio de Google.
+Para el panel administrativo básico basta con Firebase Authentication y Cloud Firestore en Spark. Cloud Functions y Secret Manager requieren el plan Blaze; no se necesita Blaze para administrar servicios, perfiles y proyectos con Firestore Rules. No se requiere una clave privada de Firebase Admin en Flutter.
 
-### 2. Google Maps
+### 2. Mapa de ubicación
 
-En Google Cloud Console habilita **Maps SDK for Android**, **Maps SDK for iOS** y, si usas Web, **Maps JavaScript API**. Crea una clave restringida por plataforma y habilita la facturación de Google Maps.
+El mapa usa OpenStreetMap y no requiere una clave de Google Maps ni activar facturación. Requiere conexión a internet; el servicio público tiene capacidad limitada y no garantiza disponibilidad. Se muestran los créditos correspondientes y las imágenes se almacenan temporalmente en el dispositivo según las reglas del servidor.
 
-- Android: agrega `MAPS_API_KEY=TU_CLAVE` al archivo local `android/local.properties`. El archivo está excluido de Git. Restringe la clave al paquete `com.reflexcamstudio.app` y a los SHA-1 de tus builds.
-- iOS: crea `ios/Flutter/MapsAPIKey.xcconfig` con `MAPS_API_KEY=TU_CLAVE`. El archivo está excluido de Git. Restringe la clave al identificador de paquete de iOS.
-- Web: agrega antes de `flutter_bootstrap.js` en `web/index.html` el script oficial de Maps JavaScript API con una clave restringida a los dominios de despliegue.
-
-No uses una clave sin restricciones. La selección de ubicación funciona al configurar la clave de Maps y conceder permiso de ubicación “al usar la app”.
+Al abrir el mapa, el servidor puede recibir la dirección IP y la zona consultada. La ubicación actual necesita el permiso de ubicación “al usar la app”. La búsqueda explícita envía el texto y la IP al servidor público de demostración de [Photon](https://github.com/komoot/photon#demo-server), que puede limitar el uso y no garantiza disponibilidad ni resultados exactos. El cliente debe elegir un resultado y confirmar o ajustar el punto; si modifica el texto, el punto se borra para evitar una dirección inconsistente. Escribir una dirección sin buscar no requiere mapa ni permiso. El checkout con una dirección sin coordenadas requiere desplegar la versión actualizada de Cloud Functions.
 
 ### 3. Wompi
 
@@ -87,10 +112,18 @@ npm run lint
 cd ..
 ```
 
-Después de configurar Firebase, los secretos, la base de datos y el webhook:
+Para habilitar el panel administrativo básico, despliega primero las reglas:
 
 ```shell
-firebase deploy --only firestore:rules,functions
+firebase deploy --only firestore:rules
+```
+
+Después inicia sesión en la app con la cuenta administradora inicial. En Firebase Console > Firestore Database > Datos, abre el documento `userProfiles/<UID>` (la app crea el perfil al registrarse/iniciar sesión) y cambia `role` (string) a `super_admin`, dejando `active` (boolean) en `true`. Guarda; la app abrirá el panel al actualizar el perfil. No asignes este rol a otra cuenta.
+
+Para activar checkout, webhooks y galerías, vincula una cuenta de facturación, configura los secretos y luego despliega Cloud Functions:
+
+```shell
+firebase deploy --only functions
 ```
 
 Pruebas locales:
@@ -98,15 +131,19 @@ Pruebas locales:
 ```shell
 flutter analyze
 flutter test
+firebase emulators:exec --project demo-reflexcam --only firestore "node --test test/firestore_timeline_rules_test.js"
 ```
 
-Las pruebas widget usan servicios falsos inyectados. No prueban cargos, autenticación remota, permisos reales de ubicación, mapas con tiles ni galerías Cloudinary. Esas comprobaciones requieren las credenciales y el despliegue del proyecto.
+Las pruebas de reglas usan el emulador local de Firestore, Firebase CLI, Java 21 o superior y Node.js 18 o superior; no modifican datos de producción. Las pruebas widget usan servicios falsos inyectados. No prueban cargos, autenticación remota, permisos reales de ubicación, mapas con tiles ni galerías Cloudinary. Esas comprobaciones requieren las credenciales y el despliegue del proyecto.
+Las pruebas de reglas incluyen intentos de asignación de negocio y privilegios no autorizados, acceso entre negocios, reasignación de cuentas, proyectos antiguos, fotos y progreso. No sustituyen una prueba integral con cuentas reales ni verifican servicios externos.
 
 ## Limitaciones pendientes
 
 - Firebase Flutter está configurado solo para Android hasta ejecutar FlutterFire CLI para iOS/Web.
-- Las claves de Maps y los secretos de Wompi/Cloudinary no están en el repositorio y deben configurarse localmente.
-- No se ha desplegado Cloud Functions ni se ha probado el webhook o un pago real/de pruebas.
+- Los secretos de Wompi/Cloudinary no están en el repositorio y deben configurarse localmente.
+- Cloud Functions no está desplegado porque el proyecto no tiene una cuenta de facturación vinculada. Checkout de Wompi, el webhook y la consulta de galerías no estarán disponibles hasta habilitar Blaze, configurar secretos y desplegar las funciones.
+- El modo administrativo básico sí persiste en Firestore y está protegido por las reglas desplegadas. La administración de usuarios incluye los perfiles creados por la app; no puede enumerar directamente todas las cuentas de Firebase Authentication ni deshabilitarlas a nivel de Auth sin Cloud Functions. Desactivar un perfil bloquea el acceso a los datos de Reflexcam mediante reglas y evita el siguiente inicio de sesión desde esta app.
+- Las reglas todavía no obligan a que todos los cambios administrativos creen una auditoría verificable. En las fases se exige el historial de la fase seleccionada, pero no se garantiza que un cliente administrativo alterado registre cada fase secundaria modificada. Estas limitaciones deben resolverse antes de considerar cerrada la auditoría de seguridad.
 - Cloudinary consulta fotografías; la subida la realiza el equipo desde el Dashboard.
 - Las fechas solicitadas aún no se sincronizan con un calendario ni se bloquean automáticamente.
 - Firebase App Check no está activado.
