@@ -2,6 +2,60 @@
 
 Aplicación Flutter para reservas y galerías privadas de Reflexcam.
 
+## Inicio rápido para Android
+
+La versión usada para generar la APK entregada es Flutter **3.47.4** estable
+(Dart **3.13.3**). Se necesitan Git, el SDK de Android, sus licencias aceptadas
+y un dispositivo Android o emulador configurado. Comprueba el entorno con
+`flutter doctor` y conecta el dispositivo antes de ejecutar:
+
+```shell
+git clone https://github.com/Juanes3324/App_reflexcamstudio_momento.git
+cd App_reflexcamstudio_momento
+flutter pub get
+flutter devices
+flutter run -d <id-del-dispositivo-android>
+```
+
+La configuración Firebase incluida corresponde al proyecto de Reflexcam y solo
+está disponible para Android. Ejecutar la app contra ese proyecto usa sus datos
+y reglas reales; no hagas pruebas que los modifiquen sin autorización. Para
+usar otro proyecto, configura Firebase para Android y habilita Authentication
+por correo y Cloud Firestore en ese proyecto. Nunca subas claves privadas,
+credenciales ni archivos locales de configuración.
+
+El panel básico puede operar con Firebase Spark. Calendar y videos requieren
+servidores externos configurados y desplegados; Wompi y Cloudinary requieren
+Cloud Functions y Blaze. No están activados automáticamente al ejecutar la app.
+
+## APK entregada y estructura
+
+La APK entregada el 6 de diciembre de 2026 se generó con el código que quedó
+registrado en el commit `45dedacae395783bcda63adf8eed6986eef6b2ef` y sin
+configurar los servicios externos opcionales. Su SHA-256 es
+`E664E024B9F1EE2AE4276A736475A8B0C596555A21DB7423D559610E411023D4`.
+El historial completo está en Git (`git log --oneline`).
+
+Para generar otra APK:
+
+```shell
+flutter pub get
+flutter build apk --release
+```
+
+El resultado queda en `build/app/outputs/flutter-apk/app-release.apk`; `build`
+no se versiona. La configuración actual firma la versión release con la clave
+debug local: sirve para pruebas, **no es una firma de producción**. Una nueva
+compilación puede tener una firma y un hash distintos, y no necesariamente podrá
+actualizar una instalación firmada con otra clave. La APK entregada no se
+verificó mediante instalación en un teléfono.
+
+El código Flutter está en `lib/`, los recursos en `assets/` y las pruebas en
+`test/`. La configuración Android está en `android/`; `firestore.rules`
+contiene las reglas propuestas. `calendar-server/`, `video-server/` y
+`functions/` contienen integraciones de servidor opcionales, no servicios
+desplegados por ejecutar Flutter.
+
 ## Funcionalidades conectadas
 
 - **Firebase Authentication:** registro, inicio/cierre de sesión y recuperación de contraseña con correo y clave.
@@ -62,12 +116,14 @@ El código de Functions se conserva para una posible integración futura: los m�
 
 La configuración Flutter disponible en este checkout solo cubre Android. **Authentication > Email/Password ya está habilitado** para este proyecto; crea tu cuenta desde la app con la dirección que será administradora. Crea/verifica Cloud Firestore antes de desplegar; su ubicación es irreversible. Las funciones están configuradas en `southamerica-east1`, una ubicación cercana a Colombia. Si el Firestore existente está en otra región, revisa `REGION` en `functions/src/index.ts` y la región de Functions en los repositorios Dart antes de desplegar.
 
-En la terminal del proyecto, después de iniciar sesión en Firebase CLI:
+Para usar otro proyecto o agregar plataformas, configura FlutterFire en la
+terminal después de iniciar sesión en Firebase CLI. Reemplaza el identificador
+y las plataformas según el proyecto que estés autorizado a utilizar:
 
 ```shell
 firebase login
 firebase projects:list
-flutterfire configure --project=reflexcamstudioapp --platforms=android,ios,web
+flutterfire configure --project=<id-del-proyecto> --platforms=android
 ```
 
 Para el panel administrativo básico basta con Firebase Authentication y Cloud Firestore en Spark. Cloud Functions y Secret Manager requieren el plan Blaze; no se necesita Blaze para administrar servicios, perfiles y proyectos con Firestore Rules. No se requiere una clave privada de Firebase Admin en Flutter.
@@ -118,7 +174,8 @@ La integración conserva en Firestore un bloqueo por día para evitar aprobacion
 
 ```shell
 flutter pub get
-flutter run
+flutter devices
+flutter run -d <id-del-dispositivo-android>
 ```
 
 Instala y valida las funciones:
@@ -139,7 +196,8 @@ firebase deploy --only firestore:rules
 
 Después inicia sesión en la app con la cuenta administradora inicial. En Firebase Console > Firestore Database > Datos, abre el documento `userProfiles/<UID>` (la app crea el perfil al registrarse/iniciar sesión) y cambia `role` (string) a `super_admin`, dejando `active` (boolean) en `true`. Guarda; la app abrirá el panel al actualizar el perfil. No asignes este rol a otra cuenta.
 
-Para activar checkout, webhooks y galerías, vincula una cuenta de facturación, configura los secretos y luego despliega Cloud Functions:
+Solo si se autorizan Blaze y la facturación para activar checkout, webhooks y
+galerías Cloudinary, configura los secretos y despliega Cloud Functions:
 
 ```shell
 firebase deploy --only functions
@@ -151,6 +209,8 @@ Pruebas locales:
 flutter analyze
 flutter test
 firebase emulators:exec --project demo-reflexcam --only firestore "node --test test/firestore_timeline_rules_test.js"
+firebase emulators:exec --project demo-reflexcam --only firestore "node --test test/firestore_gallery_video_rules_test.js"
+node --test video-server/test/worker.test.mjs
 cd calendar-server
 npm ci
 npm test
