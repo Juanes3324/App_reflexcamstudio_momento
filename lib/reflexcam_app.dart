@@ -8,6 +8,7 @@ import 'screens/login_screen.dart';
 import 'screens/profile_screen.dart';
 import 'services/auth_service.dart';
 import 'services/booking_repository.dart';
+import 'services/calendar_repository.dart';
 import 'services/business_repository.dart';
 import 'services/client_project_repository.dart';
 import 'services/gallery_repository.dart';
@@ -26,6 +27,7 @@ class ReflexCamApp extends StatelessWidget {
     this.businessRepository,
     this.clientProjectRepository,
     this.serviceRequestRepository,
+    this.calendarRepository,
     this.manualRequestsEnabled = true,
     super.key,
   });
@@ -37,6 +39,7 @@ class ReflexCamApp extends StatelessWidget {
   final BusinessRepository? businessRepository;
   final ClientProjectRepository? clientProjectRepository;
   final ServiceRequestRepository? serviceRequestRepository;
+  final CalendarRepository? calendarRepository;
   final bool manualRequestsEnabled;
 
   @override
@@ -44,6 +47,17 @@ class ReflexCamApp extends StatelessWidget {
     final showServicesPreview =
         Uri.base.queryParameters['screen'] == 'services';
     final resolvedAuthService = authService ?? FirebaseAuthService();
+    const calendarUrl = String.fromEnvironment('CALENDAR_SERVICE_URL');
+    final calendar =
+        calendarRepository ??
+        (calendarUrl.isEmpty
+            ? null
+            : FirebaseCalendarRepository(baseUri: Uri.parse(calendarUrl)));
+    if (!manualRequestsEnabled && calendar != null) {
+      throw StateError(
+        'La integración de calendario requiere solicitudes manuales.',
+      );
+    }
 
     return MaterialApp(
       title: 'ReflexCam Studio',
@@ -60,8 +74,10 @@ class ReflexCamApp extends StatelessWidget {
         clientProjectRepository:
             clientProjectRepository ?? FirebaseClientProjectRepository(),
         serviceRequestRepository: manualRequestsEnabled
-            ? serviceRequestRepository ?? FirebaseServiceRequestRepository()
+            ? serviceRequestRepository ??
+                  FirebaseServiceRequestRepository(calendarRepository: calendar)
             : null,
+        calendarRepository: calendar,
       ),
     );
   }
@@ -78,6 +94,7 @@ class ReflexCamRoot extends StatefulWidget {
     required this.businessRepository,
     required this.clientProjectRepository,
     required this.serviceRequestRepository,
+    required this.calendarRepository,
     super.key,
   });
 
@@ -90,6 +107,7 @@ class ReflexCamRoot extends StatefulWidget {
   final BusinessRepository businessRepository;
   final ClientProjectRepository clientProjectRepository;
   final ServiceRequestRepository? serviceRequestRepository;
+  final CalendarRepository? calendarRepository;
 
   @override
   State<ReflexCamRoot> createState() => _ReflexCamRootState();
@@ -266,6 +284,7 @@ class _ReflexCamRootState extends State<ReflexCamRoot> {
                         repository: widget.adminRepository,
                         serviceRequestRepository:
                             widget.serviceRequestRepository,
+                        calendarConnected: widget.calendarRepository != null,
                         onSignOut: _signOut,
                       ),
                     ),
@@ -302,41 +321,41 @@ class _ReflexCamRootState extends State<ReflexCamRoot> {
     final contentWidth = screenWidth < 480 ? screenWidth : 480.0;
     return ClientMotionScope(
       child: Scaffold(
-      body: SafeArea(
-        bottom: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final bodyWidth = constraints.maxWidth < 480
-                ? constraints.maxWidth
-                : 480.0;
-            return Center(
-              child: SizedBox(
-                width: bodyWidth,
-                height: constraints.maxHeight,
-                child: _ClientTabTransition(
-                  tab: _selectedTab,
-                  child: _buildCurrentScreen(user, identity),
+        body: SafeArea(
+          bottom: false,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final bodyWidth = constraints.maxWidth < 480
+                  ? constraints.maxWidth
+                  : 480.0;
+              return Center(
+                child: SizedBox(
+                  width: bodyWidth,
+                  height: constraints.maxHeight,
+                  child: _ClientTabTransition(
+                    tab: _selectedTab,
+                    child: _buildCurrentScreen(user, identity),
+                  ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
-      ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 66,
-          child: Center(
-            child: SizedBox(
-              width: contentWidth,
-              child: _BottomNavigation(
-                selectedIndex: _selectedTab,
-                onSelected: _selectTab,
+        bottomNavigationBar: SafeArea(
+          top: false,
+          child: SizedBox(
+            height: 66,
+            child: Center(
+              child: SizedBox(
+                width: contentWidth,
+                child: _BottomNavigation(
+                  selectedIndex: _selectedTab,
+                  onSelected: _selectTab,
+                ),
               ),
             ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -389,6 +408,7 @@ class _ReflexCamRootState extends State<ReflexCamRoot> {
         repository: widget.bookingRepository,
         catalogRepository: widget.adminRepository,
         serviceRequestRepository: widget.serviceRequestRepository,
+        calendarRepository: widget.calendarRepository,
         businessId: identity.businessId,
         onComplete: () => _selectTab(0),
       ),

@@ -4,6 +4,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../services/admin_repository.dart';
 import '../../services/image_compressor.dart';
 import '../../services/project_timeline.dart';
+import '../../services/video_gallery_service.dart';
 import '../../theme.dart';
 import '../../widgets/reflex_widgets.dart';
 import 'admin_dashboard_screen.dart';
@@ -265,6 +266,7 @@ class _ProjectCardState extends State<_ProjectCard> {
   bool _expanded = false;
   bool _updating = false;
   bool _uploading = false;
+  double? _videoProgress;
   final _observation = TextEditingController();
 
   @override
@@ -431,6 +433,46 @@ class _ProjectCardState extends State<_ProjectCard> {
     );
   }
 
+  Future<void> _uploadVideo() async {
+    VideoGalleryService? service;
+    try {
+      service = VideoGalleryService.fromEnvironment();
+      if (_project.businessId.isEmpty) {
+        throw StateError('Asigna un negocio antes de subir videos.');
+      }
+      setState(() => _uploading = true);
+      final file = await ImagePicker().pickVideo(source: ImageSource.gallery);
+      if (file == null || !mounted) return;
+      setState(() {
+        _videoProgress = 0;
+      });
+      await service.upload(
+        _project,
+        file,
+        onProgress: (progress) {
+          if (mounted) setState(() => _videoProgress = progress);
+        },
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Video publicado en la galería.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo publicar el video: $error')),
+      );
+    } finally {
+      service?.close();
+      if (mounted) {
+        setState(() {
+          _uploading = false;
+          _videoProgress = null;
+        });
+      }
+    }
+  }
+
   Future<void> _showHistory() async {
     try {
       final result = await widget.repository.getProjectHistory(_project.id);
@@ -491,10 +533,23 @@ class _ProjectCardState extends State<_ProjectCard> {
                     : const Icon(Icons.add_photo_alternate_outlined),
               ),
               IconButton(
+                tooltip: 'Subir video a la galería',
+                onPressed: _uploading ? null : _uploadVideo,
+                icon: const Icon(Icons.video_call_outlined),
+              ),
+              IconButton(
                 tooltip: 'Ver historial',
                 onPressed: _showHistory,
                 icon: const Icon(Icons.history_rounded),
               ),
+              if (_videoProgress != null)
+                Text(
+                  'Subiendo video: ${(_videoProgress! * 100).round()} %',
+                  style: const TextStyle(
+                    color: ReflexColors.muted,
+                    fontSize: 11,
+                  ),
+                ),
               IconButton(
                 tooltip: _expanded ? 'Contraer' : 'Expandir',
                 onPressed: () => setState(() => _expanded = !_expanded),

@@ -4,19 +4,25 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:reflexcam_studio/main.dart';
 import 'package:reflexcam_studio/reflexcam_app.dart';
 import 'package:reflexcam_studio/screens/admin/admin_businesses_view.dart';
 import 'package:reflexcam_studio/screens/admin/admin_projects_view.dart';
 import 'package:reflexcam_studio/screens/booking_screen.dart';
 import 'package:reflexcam_studio/screens/home_screen.dart';
+import 'package:reflexcam_studio/screens/login_screen.dart';
 import 'package:reflexcam_studio/screens/profile_screen.dart';
 import 'package:reflexcam_studio/screens/service_requests_view.dart';
+import 'package:reflexcam_studio/screens/services_screen.dart';
 import 'package:reflexcam_studio/screens/startup_animation.dart';
 import 'package:reflexcam_studio/services/auth_service.dart';
 import 'package:reflexcam_studio/services/booking_repository.dart';
+import 'package:reflexcam_studio/services/calendar_repository.dart';
 import 'package:reflexcam_studio/services/business_repository.dart';
 import 'package:reflexcam_studio/services/client_project_repository.dart';
 import 'package:reflexcam_studio/services/gallery_repository.dart';
@@ -25,8 +31,383 @@ import 'package:reflexcam_studio/services/location_search_repository.dart';
 import 'package:reflexcam_studio/services/project_timeline.dart';
 import 'package:reflexcam_studio/services/service_request_repository.dart';
 import 'package:reflexcam_studio/widgets/reflex_widgets.dart';
+import 'package:reflexcam_studio/widgets/service_video_preview.dart';
+
+Future<void> _selectBookingService(WidgetTester tester) async {
+  final service = find.byKey(
+    const ValueKey('booking-service-product_branding'),
+  );
+  await tester.ensureVisible(service);
+  await tester.tap(service);
+  await tester.pumpAndSettle();
+}
 
 void main() {
+  testWidgets('booking starts without a service and explains optional extras', (
+    tester,
+  ) async {
+    final bookings = _FakeBookingRepository();
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: BookingScreen(
+            onComplete: () {},
+            repository: bookings,
+            catalogRepository: _FakeAdminRepository(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<PrimaryButton>(find.byType(PrimaryButton).last).onPressed,
+      isNull,
+    );
+    await _selectBookingService(tester);
+    expect(
+      tester.widget<PrimaryButton>(find.byType(PrimaryButton).last).onPressed,
+      isNotNull,
+    );
+    await tester.tap(find.text('CONTINUAR A FECHA'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('CONTINUAR'));
+    await tester.pumpAndSettle();
+
+    final extras = [
+      (
+        id: 'styling_assistant',
+        title: 'Asistente de estilismo',
+        description: 'Apoyo durante la sesión para organizar y ajustar el vestuario y la presentación según el proyecto.',
+      ),
+      (
+        id: 'extra_lighting',
+        title: 'Iluminación extra',
+        description: 'Iluminación adicional para adaptar la luz de la sesión a las necesidades de la producción.',
+      ),
+      (
+        id: 'express_delivery',
+        title: 'Entrega express',
+        description: 'Prioridad en la entrega del material. El plazo se acuerda con el estudio según el proyecto.',
+      ),
+    ];
+    for (final extra in extras) {
+      expect(find.text(extra.description), findsNothing);
+      await tester.ensureVisible(find.text(extra.title));
+      await tester.tap(find.text(extra.title));
+      await tester.pumpAndSettle();
+      expect(find.text(extra.description), findsOneWidget);
+      expect(
+        tester
+            .widget<Checkbox>(find.byKey(ValueKey('booking-extra-${extra.id}')))
+            .value,
+        isFalse,
+      );
+    }
+
+    final express = find.byKey(
+      const ValueKey('booking-extra-express_delivery'),
+    );
+    await tester.ensureVisible(express);
+    await tester.tap(express);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('CONTINUAR A RESUMEN'));
+    await tester.pumpAndSettle();
+    expect(find.text('Entrega express'), findsOneWidget);
+    await tester.ensureVisible(find.byType(CheckboxListTile).last);
+    await tester.tap(find.byType(CheckboxListTile).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PAGAR ANTICIPO (50%)'));
+    await tester.pumpAndSettle();
+    expect(bookings.lastRequest!.extraIds, ['express_delivery']);
+  });
+
+  testWidgets(
+    'catalog updates do not select services and remove unavailable ones',
+    (tester) async {
+      final catalog = _BookingCatalogRepository();
+      final requests = _FakeServiceRequestRepository();
+      addTearDown(catalog.dispose);
+      addTearDown(requests.dispose);
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: BookingScreen(
+              onComplete: () {},
+              repository: _FakeBookingRepository(),
+              catalogRepository: catalog,
+              serviceRequestRepository: requests,
+              businessId: 'business',
+            ),
+          ),
+        ),
+      );
+      final services = await _FakeAdminRepository().watchActiveServices().first;
+      catalog.changes.add(services);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<PrimaryButton>(find.byType(PrimaryButton).last).onPressed,
+        isNull,
+      );
+      await _selectBookingService(tester);
+      await tester.tap(find.text('CONTINUAR A FECHA'));
+      await tester.pumpAndSettle();
+      catalog.changes.add([]);
+      await tester.pumpAndSettle();
+      expect(find.text('Selecciona tu servicio'), findsOneWidget);
+      expect(find.textContaining('El catálogo cambió'), findsOneWidget);
+      catalog.changes.add(services);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<PrimaryButton>(find.byType(PrimaryButton).last).onPressed,
+        isNull,
+      );
+    },
+  );
+
+  testWidgets('service covers display bundled images and respect custom URLs', (
+    tester,
+  ) async {
+    final repository = _ServiceImageRepository();
+    Future<void> render() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ServicesScreen(
+              onBook: () {},
+              onBack: () {},
+              repository: repository,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    for (final (id, url, asset) in [
+      (
+        'product_branding',
+        productBrandingDefaultImageUrl,
+        'assets/images/product_branding.jpg',
+      ),
+      (
+        'event_coverage',
+        eventCoverageDefaultImageUrl,
+        'assets/images/event_coverage.jpg',
+      ),
+      (
+        'fashion_lookbook',
+        fashionLookbookDefaultImageUrl,
+        'assets/images/fashion_lookbook.jpg',
+      ),
+    ]) {
+      repository.serviceId = id;
+      repository.imageUrl = url;
+      await render();
+      final image = tester.widget<PhotoCover>(find.byType(PhotoCover));
+      expect(image.assetPath, asset);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is Image &&
+              widget.image is AssetImage &&
+              (widget.image as AssetImage).assetName == asset,
+        ),
+        findsOneWidget,
+      );
+      repository.imageUrl = 'https://example.com/custom.jpg';
+      await render();
+      expect(
+        tester.widget<PhotoCover>(find.byType(PhotoCover)).assetPath,
+        isNull,
+      );
+    }
+  });
+
+  testWidgets('promotional video is shown only for its default cover', (
+    tester,
+  ) async {
+    final repository = _ServiceImageRepository()
+      ..serviceId = 'promotional_video'
+      ..imageUrl = promotionalVideoDefaultImageUrl;
+    Widget screen() => MaterialApp(
+      home: Scaffold(
+        body: ServicesScreen(
+          onBook: () {},
+          onBack: () {},
+          repository: repository,
+        ),
+      ),
+    );
+    await tester.pumpWidget(screen());
+    await tester.pumpAndSettle();
+    expect(find.byType(ServiceVideoPreview), findsOneWidget);
+    repository.imageUrl = 'https://example.com/custom.jpg';
+    await tester.pumpWidget(screen());
+    await tester.pumpAndSettle();
+    expect(find.byType(ServiceVideoPreview), findsNothing);
+    expect(find.byType(PhotoCover), findsOneWidget);
+  });
+
+  testWidgets('calendar disables unavailable days and fails closed on errors', (
+    tester,
+  ) async {
+    final calendar = _FakeCalendarRepository();
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: BookingScreen(
+            onComplete: () {},
+            repository: _FakeBookingRepository(),
+            calendarRepository: calendar,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _selectBookingService(tester);
+    await tester.tap(find.text('CONTINUAR A FECHA'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded).first);
+    await tester.pumpAndSettle();
+
+    final busyDay = find.byKey(const ValueKey('calendar-day-10'));
+    final busyTile = find
+        .ancestor(of: busyDay, matching: find.byType(InkWell))
+        .first;
+    expect(tester.widget<InkWell>(busyTile).onTap, isNull);
+    final surface = find
+        .ancestor(of: busyDay, matching: find.byType(Material))
+        .first;
+    expect(tester.widget<Material>(surface).color, const Color(0xFF302F33));
+    await tester.tap(find.byKey(const ValueKey('calendar-day-11')));
+    await tester.pumpAndSettle();
+    expect(find.text('Fecha seleccionada'), findsOneWidget);
+
+    calendar.fail = true;
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pump();
+    expect(
+      find.textContaining('No se pudo consultar la disponibilidad'),
+      findsOneWidget,
+    );
+    final button = tester.widget<PrimaryButton>(
+      find.byType(PrimaryButton).last,
+    );
+    expect(button.onPressed, isNull);
+    calendar.fail = false;
+    await tester.tap(find.text('Reintentar'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<PrimaryButton>(find.byType(PrimaryButton).last).onPressed,
+      isNotNull,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('booking rechecks availability before submitting', (
+    tester,
+  ) async {
+    final calendar = _FakeCalendarRepository();
+    final bookings = _FakeBookingRepository();
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: BookingScreen(
+            onComplete: () {},
+            repository: bookings,
+            calendarRepository: calendar,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _selectBookingService(tester);
+    await tester.tap(find.text('CONTINUAR A FECHA'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('calendar-day-11')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('CONTINUAR'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('CONTINUAR A RESUMEN'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(CheckboxListTile).last);
+    await tester.tap(find.byType(CheckboxListTile).last);
+    await tester.pumpAndSettle();
+    calendar.days.add(11);
+    await tester.tap(find.text('PAGAR ANTICIPO (50%)'));
+    await tester.pumpAndSettle();
+    expect(bookings.lastRequest, isNull);
+    expect(find.textContaining('La fecha no está disponible'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('startup skips animation for a restored session', (tester) async {
+    final session = Completer<bool>();
+    await tester.pumpWidget(
+      FirebaseBootstrap(
+        initializeSession: () => session.future,
+        app: const MaterialApp(home: Text('Aplicación lista')),
+      ),
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(StartupAnimation), findsNothing);
+    session.complete(true);
+    await tester.pump();
+    expect(find.byType(StartupAnimation), findsNothing);
+    expect(find.text('Aplicación lista'), findsOneWidget);
+  });
+
+  testWidgets('startup shows animation when there is no session', (
+    tester,
+  ) async {
+    final session = Completer<bool>();
+    await tester.pumpWidget(
+      FirebaseBootstrap(
+        initializeSession: () => session.future,
+        app: const MaterialApp(home: Text('Aplicación lista')),
+      ),
+    );
+    session.complete(false);
+    await tester.pump();
+    expect(find.byType(StartupAnimation), findsOneWidget);
+    await tester.pump();
+    expect(find.text('Aplicación lista'), findsOneWidget);
+  });
+
+  testWidgets('startup reports session initialization errors', (tester) async {
+    final session = Completer<bool>();
+    await tester.pumpWidget(
+      FirebaseBootstrap(
+        initializeSession: () => session.future,
+        app: const MaterialApp(home: Text('Aplicación lista')),
+      ),
+    );
+    session.completeError(StateError('Error de prueba'));
+    await tester.pump();
+    expect(find.textContaining('No se pudo iniciar Firebase'), findsOneWidget);
+    expect(find.textContaining('Error de prueba'), findsOneWidget);
+    expect(find.byType(StartupAnimation), findsNothing);
+    expect(find.text('Aplicación lista'), findsNothing);
+  });
+
   testWidgets('startup animation respects reduced motion', (tester) async {
     var completed = 0;
     await tester.pumpWidget(
@@ -132,6 +513,158 @@ void main() {
     expect(transition.opacity.value, lessThan(1));
     await tester.pumpAndSettle();
     expect(transition.opacity.value, 1);
+  });
+
+  testWidgets('notification entry points report the service is unavailable', (
+    tester,
+  ) async {
+    final auth = _FakeAuthService();
+    addTearDown(auth.dispose);
+    await auth.signIn('cliente@example.com', 'password');
+    await tester.pumpWidget(_testApp(auth));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Notificaciones'));
+    await tester.pump();
+    expect(
+      find.text('Las notificaciones aún no están disponibles.'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey('navigation-Perfil')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Notificaciones'));
+    await tester.pump();
+    expect(
+      find.text('Las notificaciones aún no están disponibles.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('profile opens readable privacy and terms documents', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProfileScreen(
+            onSignOut: () async {},
+            userEmail: 'cliente@example.com',
+            businessName: 'Mi negocio',
+            businessPending: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Privacidad y términos'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Qué información se utiliza'), findsOneWidget);
+    expect(find.textContaining('Información general.'), findsOneWidget);
+    await tester.tap(find.text('Términos'));
+    await tester.pumpAndSettle();
+    expect(find.text('Solicitudes y confirmación'), findsOneWidget);
+    await tester.drag(
+      find.byKey(const ValueKey('terms-document')),
+      const Offset(0, -600),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Cancelaciones y cambios'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('profile support opens WhatsApp and reports launch failures', (
+    tester,
+  ) async {
+    const channel = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var launchResult = true;
+    var throwError = false;
+    String? launchedUrl;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'launch') {
+        throw MissingPluginException('Método no esperado: ${call.method}');
+      }
+      launchedUrl = call.arguments['url'] as String;
+      if (throwError) throw PlatformException(code: 'launch_failed');
+      return launchResult;
+    });
+
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProfileScreen(
+            onSignOut: () async {},
+            userEmail: 'cliente@example.com',
+            businessName: 'Mi negocio',
+            businessPending: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ayuda y soporte'));
+    await tester.pumpAndSettle();
+    expect(launchedUrl, 'https://wa.me/573216621901');
+    expect(find.textContaining('No se pudo abrir WhatsApp'), findsNothing);
+
+    launchResult = false;
+    await tester.tap(find.text('Ayuda y soporte'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No se pudo abrir WhatsApp'), findsOneWidget);
+
+    throwError = true;
+    await tester.tap(find.text('Ayuda y soporte'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No se pudo abrir WhatsApp'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('login contact buttons open WhatsApp and report failures', (
+    tester,
+  ) async {
+    const channel = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final auth = _FakeAuthService();
+    addTearDown(auth.dispose);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    var launchResult = true;
+    var launches = 0;
+    String? launchedUrl;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'launch') {
+        throw MissingPluginException('Método no esperado: ${call.method}');
+      }
+      launchedUrl = call.arguments['url'] as String;
+      launches++;
+      return launchResult;
+    });
+
+    await tester.pumpWidget(MaterialApp(home: LoginScreen(authService: auth)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    expect(launchedUrl, 'https://wa.me/573216621901');
+    expect(launches, 1);
+
+    final contact = find.text('Contactar Concierge Reflexcam');
+    await tester.ensureVisible(contact);
+    await tester.tap(contact);
+    await tester.pumpAndSettle();
+    expect(launches, 2);
+    expect(launchedUrl, 'https://wa.me/573216621901');
+
+    launchResult = false;
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No se pudo abrir WhatsApp'), findsOneWidget);
+    expect(find.textContaining('+57 321 662 1901'), findsOneWidget);
   });
 
   testWidgets(
@@ -782,7 +1315,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('session-Campaña Oro puro')));
     await tester.pumpAndSettle();
     expect(
-      find.text('Esta galería solo es visible para ti y tu equipo creativo.'),
+      find.text(
+        'Esta galería es visible para las cuentas activas de tu negocio y el equipo autorizado de Reflexcam.',
+      ),
       findsOneWidget,
     );
     await tester.tap(find.byKey(const ValueKey('gallery-back-to-sessions')));
@@ -801,6 +1336,7 @@ void main() {
     );
     expect(find.text('🦅'), findsNothing);
     expect(find.text('CONTINUAR A FECHA'), findsOneWidget);
+    await _selectBookingService(tester);
     await tester.tap(find.text('CONTINUAR A FECHA'));
     await tester.pumpAndSettle();
     expect(bookingLogo, findsOneWidget);
@@ -860,6 +1396,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('navigation-Agendar')));
     await tester.pumpAndSettle();
 
+    await _selectBookingService(tester);
     for (final label in [
       'CONTINUAR A FECHA',
       'CONTINUAR',
@@ -916,6 +1453,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('navigation-Agendar')));
     await tester.pumpAndSettle();
+    await _selectBookingService(tester);
     for (final label in [
       'CONTINUAR A FECHA',
       'CONTINUAR',
@@ -1142,6 +1680,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('navigation-Agendar')));
     await tester.pumpAndSettle();
+    await _selectBookingService(tester);
     await tester.tap(find.text('CONTINUAR A FECHA'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('CONTINUAR'));
@@ -1184,6 +1723,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('navigation-Agendar')));
     await tester.pumpAndSettle();
+    await _selectBookingService(tester);
     await tester.tap(find.text('CONTINUAR A FECHA'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('CONTINUAR'));
@@ -1260,6 +1800,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await _selectBookingService(tester);
       await tester.tap(find.text('CONTINUAR A FECHA'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('CONTINUAR'));
@@ -1329,6 +1870,25 @@ ReflexCamApp _testApp(
     manualRequestsEnabled: serviceRequestRepository != null,
     serviceRequestRepository: serviceRequestRepository,
   );
+}
+
+class _FakeCalendarRepository implements CalendarRepository {
+  bool fail = false;
+  final Set<int> days = {10};
+
+  @override
+  Future<Set<int>> unavailableDays(DateTime month) async {
+    if (fail) throw StateError('Servicio no disponible');
+    return {...days};
+  }
+
+  @override
+  Future<void> respond(
+    String requestId, {
+    required String status,
+    required int? quoteAmount,
+    required String note,
+  }) async {}
 }
 
 class _FakeBusinessRepository implements BusinessRepository {
@@ -1601,6 +2161,15 @@ class _FakeGalleryRepository implements GalleryRepository {
   ];
 }
 
+class _BookingCatalogRepository extends _FakeAdminRepository {
+  final changes = StreamController<List<AdminService>>.broadcast();
+
+  @override
+  Stream<List<AdminService>> watchActiveServices() => changes.stream;
+
+  Future<void> dispose() => changes.close();
+}
+
 class _FakeAdminRepository implements AdminRepository {
   _FakeAdminRepository({this.isAdmin = false});
 
@@ -1741,6 +2310,25 @@ class _FakeAdminRepository implements AdminRepository {
       price: 350000,
       imageUrl: '',
       deliverable: '30 fotos retocadas',
+      active: true,
+    ),
+  ]);
+}
+
+class _ServiceImageRepository extends _FakeAdminRepository {
+  String serviceId = 'event_coverage';
+  String imageUrl = eventCoverageDefaultImageUrl;
+
+  @override
+  Stream<List<AdminService>> watchActiveServices() => Stream.value([
+    AdminService(
+      id: serviceId,
+      title: 'Cobertura de Evento',
+      category: 'Fotografía',
+      description: 'Eventos',
+      price: 250000,
+      imageUrl: imageUrl,
+      deliverable: 'Galería',
       active: true,
     ),
   ]);

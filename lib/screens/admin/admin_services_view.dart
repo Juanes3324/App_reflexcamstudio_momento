@@ -235,8 +235,10 @@ class _ServiceCard extends StatelessWidget {
                       color: ReflexColors.muted,
                     ),
                   )
-                : Image.network(
-                    service.imageUrl,
+                : Image(
+                    image: service.coverAsset != null
+                        ? AssetImage(service.coverAsset!)
+                        : NetworkImage(service.imageUrl),
                     width: 82,
                     height: 82,
                     fit: BoxFit.cover,

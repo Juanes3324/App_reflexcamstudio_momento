@@ -87,7 +87,9 @@ class HomeScreen extends StatelessWidget {
                         ..hideCurrentSnackBar()
                         ..showSnackBar(
                           const SnackBar(
-                            content: Text('No tienes notificaciones nuevas.'),
+                            content: Text(
+                              'Las notificaciones aún no están disponibles.',
+                            ),
                           ),
                         ),
                       icon: const Icon(

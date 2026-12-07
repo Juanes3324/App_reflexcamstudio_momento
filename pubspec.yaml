@@ -48,6 +48,7 @@ dependencies:
   webview_flutter: ^4.14.1
   webview_flutter_android: ^4.14.1
   webview_flutter_wkwebview: ^3.27.2
+  video_player: ^2.14.1
 
 dev_dependencies:
   flutter_test:
@@ -59,6 +60,7 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  video_player_platform_interface: ^6.9.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -73,6 +75,11 @@ flutter:
 
   assets:
     - assets/images/reflexcam_logo.png
+    - assets/images/event_coverage.jpg
+    - assets/images/fashion_lookbook.jpg
+    - assets/images/product_branding.jpg
+    - assets/images/promotional_video.jpg
+    - assets/images/promotional_video.mp4
     - assets/images/logo_animation.html
 
   fonts:

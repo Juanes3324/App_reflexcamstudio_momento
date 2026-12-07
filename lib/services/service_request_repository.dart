@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import 'booking_repository.dart';
+import 'calendar_repository.dart';
 
 class ServiceRequest {
   const ServiceRequest({
@@ -55,11 +56,13 @@ class FirebaseServiceRequestRepository implements ServiceRequestRepository {
   FirebaseServiceRequestRepository({
     FirebaseFirestore? firestore,
     FirebaseAuth? auth,
+    this.calendarRepository,
   }) : _firestore = firestore ?? FirebaseFirestore.instance,
        _auth = auth ?? FirebaseAuth.instance;
 
   final FirebaseFirestore _firestore;
   final FirebaseAuth _auth;
+  final CalendarRepository? calendarRepository;
   String? _pendingFingerprint;
   String? _pendingId;
 
@@ -250,6 +253,16 @@ class FirebaseServiceRequestRepository implements ServiceRequestRepository {
             (quoteAmount < 0 || quoteAmount > 1000000000)) ||
         trimmedNote.length > 2000) {
       throw ArgumentError('Revisa el estado, el valor y la observación.');
+    }
+    final calendar = calendarRepository;
+    if (calendar != null) {
+      await calendar.respond(
+        requestId,
+        status: status,
+        quoteAmount: quoteAmount,
+        note: trimmedNote,
+      );
+      return;
     }
     final ref = _firestore.collection('serviceRequests').doc(requestId);
     final audit = _firestore.collection('auditLogs').doc();

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 import '../widgets/reflex_widgets.dart';
+import '../widgets/support_contact.dart';
+import 'legal_information_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({
@@ -103,8 +105,7 @@ class ProfileScreen extends StatelessWidget {
                       _ProfileItem(
                         icon: Icons.notifications_none_rounded,
                         title: 'Notificaciones',
-                        onTap: () =>
-                            _notify(context, 'Preferencias de notificación'),
+                        onTap: () => _notify(context),
                       ),
                       const Divider(
                         color: ReflexColors.line,
@@ -114,7 +115,7 @@ class ProfileScreen extends StatelessWidget {
                       _ProfileItem(
                         icon: Icons.help_outline_rounded,
                         title: 'Ayuda y soporte',
-                        onTap: () => _notify(context, 'Ayuda y soporte'),
+                        onTap: () => openSupportContact(context),
                       ),
                       const Divider(
                         color: ReflexColors.line,
@@ -124,7 +125,7 @@ class ProfileScreen extends StatelessWidget {
                       _ProfileItem(
                         icon: Icons.privacy_tip_outlined,
                         title: 'Privacidad y términos',
-                        onTap: () => _notify(context, 'Privacidad y términos'),
+                        onTap: () => _openLegalInformation(context),
                       ),
                       const Divider(
                         color: ReflexColors.line,
@@ -174,10 +175,20 @@ class ProfileScreen extends StatelessWidget {
     }
   }
 
-  void _notify(BuildContext context, String label) {
+  void _openLegalInformation(BuildContext context) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const LegalInformationScreen()),
+    );
+  }
+
+  void _notify(BuildContext context) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('$label próximamente.')));
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Las notificaciones aún no están disponibles.'),
+        ),
+      );
   }
 }
 

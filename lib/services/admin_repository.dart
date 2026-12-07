@@ -6,6 +6,15 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'business_repository.dart';
 import 'project_timeline.dart';
 
+const productBrandingDefaultImageUrl =
+    'https://images.unsplash.com/photo-1523275335684-37898b6baf28?auto=format&fit=crop&w=1000&q=85';
+const promotionalVideoDefaultImageUrl =
+    'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?auto=format&fit=crop&w=1000&q=85';
+const eventCoverageDefaultImageUrl =
+    'https://images.unsplash.com/photo-1503095396549-807759245b35?auto=format&fit=crop&w=1000&q=85';
+const fashionLookbookDefaultImageUrl =
+    'https://images.unsplash.com/photo-1529139574466-a303027c1d8b?auto=format&fit=crop&w=1000&q=85';
+
 class AdminContext {
   const AdminContext({
     required this.isAdmin,
@@ -40,6 +49,19 @@ class AdminService {
   final String imageUrl;
   final String deliverable;
   final bool active;
+
+  bool get hasPromotionalVideo =>
+      id == 'promotional_video' && imageUrl == promotionalVideoDefaultImageUrl;
+
+  String? get coverAsset => switch ((id, imageUrl)) {
+    ('product_branding', productBrandingDefaultImageUrl) =>
+      'assets/images/product_branding.jpg',
+    ('event_coverage', eventCoverageDefaultImageUrl) =>
+      'assets/images/event_coverage.jpg',
+    ('fashion_lookbook', fashionLookbookDefaultImageUrl) =>
+      'assets/images/fashion_lookbook.jpg',
+    _ => null,
+  };
 
   factory AdminService.fromDocument(
     DocumentSnapshot<Map<String, dynamic>> document,
@@ -281,7 +303,7 @@ class FirebaseAdminRepository implements AdminRepository {
           'category': 'Fotografía',
           'description': 'Tomas en alta resolución para ecommerce, catálogo y redes con iluminación profesional y retoque.',
           'price': 350000,
-          'imageUrl': 'https://images.unsplash.com/photo-1523275335684-37898b6baf28?auto=format&fit=crop&w=1000&q=85',
+          'imageUrl': productBrandingDefaultImageUrl,
           'deliverable': '30 fotos retocadas',
           'active': true,
         },
@@ -293,7 +315,7 @@ class FirebaseAdminRepository implements AdminRepository {
           'category': 'Video',
           'description': 'Producción audiovisual y reels verticales listos para tus plataformas.',
           'price': 200000,
-          'imageUrl': 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?auto=format&fit=crop&w=1000&q=85',
+          'imageUrl': promotionalVideoDefaultImageUrl,
           'deliverable': '3 formatos editados',
           'active': true,
         },
@@ -305,7 +327,7 @@ class FirebaseAdminRepository implements AdminRepository {
           'category': 'Fotografía',
           'description': 'Registro documental de congresos, pasarelas y lanzamientos de producto.',
           'price': 250000,
-          'imageUrl': 'https://images.unsplash.com/photo-1503095396549-807759245b35?auto=format&fit=crop&w=1000&q=85',
+          'imageUrl': eventCoverageDefaultImageUrl,
           'deliverable': 'Galería digital rápida',
           'active': true,
         },
@@ -317,7 +339,7 @@ class FirebaseAdminRepository implements AdminRepository {
           'category': 'Fotografía',
           'description': 'Dirección de arte, modelos y estilismo en locaciones para tu colección.',
           'price': 250000,
-          'imageUrl': 'https://images.unsplash.com/photo-1529139574466-a303027c1d8b?auto=format&fit=crop&w=1000&q=85',
+          'imageUrl': fashionLookbookDefaultImageUrl,
           'deliverable': 'Full production pack',
           'active': true,
         },

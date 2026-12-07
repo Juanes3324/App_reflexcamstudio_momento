@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/booking_repository.dart';
 import '../services/admin_repository.dart';
+import '../services/calendar_repository.dart';
 import '../services/location_search_repository.dart';
 import '../services/service_request_repository.dart';
 import 'service_requests_view.dart';
@@ -22,6 +23,7 @@ class BookingScreen extends StatefulWidget {
     this.catalogRepository,
     this.locationSearchRepository,
     this.serviceRequestRepository,
+    this.calendarRepository,
     this.businessId = '',
     super.key,
   });
@@ -31,6 +33,7 @@ class BookingScreen extends StatefulWidget {
   final AdminRepository? catalogRepository;
   final LocationSearchRepository? locationSearchRepository;
   final ServiceRequestRepository? serviceRequestRepository;
+  final CalendarRepository? calendarRepository;
   final String businessId;
 
   @override
@@ -46,6 +49,11 @@ class _BookingScreenState extends State<BookingScreen> {
   LatLng? _selectedLocation;
   bool _termsAccepted = false;
   bool _isSubmitting = false;
+  bool _calendarLoading = false;
+  String? _calendarError;
+  Set<int>? _unavailableDays;
+  int _calendarGeneration = 0;
+  Timer? _calendarTimer;
   bool _showLocationMap = false;
   bool _searchingLocation = false;
   bool _searchedLocation = false;
@@ -57,10 +65,11 @@ class _BookingScreenState extends State<BookingScreen> {
   BookingCheckout? _checkout;
   String? _manualRequestId;
   String? _catalogError;
+  String? _catalogNotice;
   bool _catalogLoading = false;
   late List<_BookingService> _availableServices;
   StreamSubscription<List<AdminService>>? _catalogSubscription;
-  final Set<String> _selectedServices = {'Fotografía de Producto & Branding'};
+  final Set<String> _selectedServices = {};
   final Set<String> _selectedExtras = {};
   final TextEditingController _addressController = TextEditingController();
   final TextEditingController _logisticsController = TextEditingController();
@@ -109,9 +118,27 @@ class _BookingScreenState extends State<BookingScreen> {
   ];
 
   static const _extras = [
-    (id: 'styling_assistant', title: 'Asistente de estilismo', price: 80000),
-    (id: 'extra_lighting', title: 'Iluminación extra', price: 50000),
-    (id: 'express_delivery', title: 'Entrega express', price: 70000),
+    (
+      id: 'styling_assistant',
+      title: 'Asistente de estilismo',
+      price: 80000,
+      description:
+          'Apoyo durante la sesión para organizar y ajustar el vestuario y la presentación según el proyecto.',
+    ),
+    (
+      id: 'extra_lighting',
+      title: 'Iluminación extra',
+      price: 50000,
+      description:
+          'Iluminación adicional para adaptar la luz de la sesión a las necesidades de la producción.',
+    ),
+    (
+      id: 'express_delivery',
+      title: 'Entrega express',
+      price: 70000,
+      description:
+          'Prioridad en la entrega del material. El plazo se acuerda con el estudio según el proyecto.',
+    ),
   ];
 
   static const _monthNames = [
@@ -161,9 +188,15 @@ class _BookingScreenState extends State<BookingScreen> {
     _availableServices = widget.serviceRequestRepository == null
         ? _fallbackServices
         : [];
-    final bookingDate = DateTime.now().add(const Duration(days: 1));
+    final bookingDate = _todayNow.add(const Duration(days: 1));
     _displayedMonth = DateTime(bookingDate.year, bookingDate.month);
     _selectedDay = bookingDate.day;
+    if (widget.calendarRepository != null) {
+      _refreshAvailability();
+      _calendarTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        if (_step == 1 && !_isSubmitting) _refreshAvailability();
+      });
+    }
     if (widget.catalogRepository != null) {
       _catalogLoading = widget.serviceRequestRepository != null;
       _catalogSubscription = widget.catalogRepository!
@@ -191,15 +224,16 @@ class _BookingScreenState extends State<BookingScreen> {
                       )
                       .toList();
                 }
-                if (_availableServices.isNotEmpty &&
-                    _selectedServices.every(
-                      (title) => !_availableServices.any(
-                        (service) => service.title == title,
-                      ),
-                    )) {
-                  _selectedServices
-                    ..clear()
-                    ..add(_availableServices.first.title);
+                final previousCount = _selectedServices.length;
+                _selectedServices.removeWhere(
+                  (title) => !_availableServices.any(
+                    (service) => service.title == title,
+                  ),
+                );
+                if (_selectedServices.length != previousCount) {
+                  _catalogNotice =
+                      'El catálogo cambió y se retiró un servicio seleccionado. Revisa tu selección.';
+                  if (_selectedServices.isEmpty && _step > 0) _step = 0;
                 }
               });
             },
@@ -210,6 +244,7 @@ class _BookingScreenState extends State<BookingScreen> {
                 _catalogError = 'No se pudo cargar el catálogo: $error';
                 if (widget.serviceRequestRepository != null) {
                   _availableServices = [];
+                  if (_step > 0) _step = 0;
                 }
               });
             },
@@ -229,11 +264,51 @@ class _BookingScreenState extends State<BookingScreen> {
 
   @override
   void dispose() {
+    _calendarTimer?.cancel();
     _catalogSubscription?.cancel();
     _addressController.dispose();
     _logisticsController.dispose();
     super.dispose();
   }
+
+  DateTime get _todayNow => widget.calendarRepository == null
+      ? DateTime.now()
+      : DateTime.now().toUtc().subtract(const Duration(hours: 5));
+
+  Future<bool> _refreshAvailability() async {
+    final repository = widget.calendarRepository;
+    if (repository == null) return true;
+    final generation = ++_calendarGeneration;
+    final month = _displayedMonth;
+    setState(() {
+      _calendarLoading = true;
+      _calendarError = null;
+      _unavailableDays = null;
+    });
+    try {
+      final days = await repository.unavailableDays(month);
+      if (!mounted || generation != _calendarGeneration) return false;
+      setState(() => _unavailableDays = days);
+      return true;
+    } catch (error) {
+      if (mounted && generation == _calendarGeneration) {
+        setState(
+          () => _calendarError =
+              'No se pudo consultar la disponibilidad. Intenta de nuevo.',
+        );
+        debugPrint('Error al consultar el calendario: $error');
+      }
+      return false;
+    } finally {
+      if (mounted && generation == _calendarGeneration) {
+        setState(() => _calendarLoading = false);
+      }
+    }
+  }
+
+  bool get _dateUnavailable =>
+      widget.calendarRepository != null &&
+      (_unavailableDays == null || _unavailableDays!.contains(_selectedDay));
 
   void _addressChanged(String value) {
     setState(() {
@@ -361,6 +436,8 @@ class _BookingScreenState extends State<BookingScreen> {
                                 repository: widget.serviceRequestRepository!,
                                 isAdmin: false,
                                 businessId: widget.businessId,
+                                calendarConnected:
+                                    widget.calendarRepository != null,
                               ),
                             ),
                           ],
@@ -377,6 +454,11 @@ class _BookingScreenState extends State<BookingScreen> {
                       _catalogError!,
                       style: const TextStyle(color: Colors.red),
                     ),
+                  ),
+                if (_catalogNotice != null)
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Text(_catalogNotice!),
                   ),
                 if (widget.serviceRequestRepository != null &&
                     widget.businessId.isEmpty &&
@@ -457,9 +539,11 @@ class _BookingScreenState extends State<BookingScreen> {
       children: [
         for (final service in _availableServices) ...[
           _ServiceOption(
+            key: ValueKey('booking-service-${service.id}'),
             service: service,
             selected: _selectedServices.contains(service.title),
             onTap: () => setState(() {
+              _catalogNotice = null;
               if (!_selectedServices.add(service.title)) {
                 _selectedServices.remove(service.title);
               }
@@ -533,7 +617,6 @@ class _BookingScreenState extends State<BookingScreen> {
           title: _availableServices
               .firstWhere(
                 (service) => _selectedServices.contains(service.title),
-                orElse: () => _availableServices.first,
               )
               .title,
           stepLabel: 'SERVICIO SELECCIONADO',
@@ -607,26 +690,35 @@ class _BookingScreenState extends State<BookingScreen> {
                   if (index < _leadingDays) return const SizedBox.shrink();
                   final day = index - _leadingDays + 1;
                   final isPast = _isPastDate(day);
-                  final selected = day == _selectedDay;
+                  final unavailable = _unavailableDays?.contains(day) ?? false;
+                  final selected = day == _selectedDay && !unavailable;
+                  final disabled =
+                      isPast ||
+                      unavailable ||
+                      (widget.calendarRepository != null &&
+                          _unavailableDays == null);
                   return Padding(
                     padding: const EdgeInsets.all(2),
                     child: Material(
-                      color: selected
+                      color: selected && !disabled
                           ? ReflexColors.orange
+                          : unavailable
+                          ? ReflexColors.line
                           : Colors.transparent,
                       borderRadius: BorderRadius.circular(12),
                       child: InkWell(
-                        onTap: isPast
+                        onTap: disabled
                             ? null
                             : () => setState(() => _selectedDay = day),
                         borderRadius: BorderRadius.circular(12),
                         child: Center(
                           child: Text(
                             '$day',
+                            key: ValueKey('calendar-day-$day'),
                             style: TextStyle(
-                              color: selected
+                              color: selected && !disabled
                                   ? const Color(0xFF17120E)
-                                  : isPast
+                                  : disabled
                                   ? ReflexColors.muted.withValues(alpha: 0.4)
                                   : ReflexColors.text,
                               fontSize: 11,
@@ -641,6 +733,42 @@ class _BookingScreenState extends State<BookingScreen> {
                   );
                 },
               ),
+              if (widget.calendarRepository != null) ...[
+                const SizedBox(height: 8),
+                if (_calendarLoading)
+                  const Text(
+                    'Consultando disponibilidad...',
+                    style: TextStyle(color: ReflexColors.muted, fontSize: 11),
+                  )
+                else if (_calendarError != null)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _calendarError!,
+                          style: const TextStyle(
+                            color: Colors.redAccent,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _refreshAvailability,
+                        child: const Text('Reintentar'),
+                      ),
+                    ],
+                  )
+                else
+                  Text(
+                    _dateUnavailable
+                        ? 'La fecha seleccionada no está disponible. Elige otra.'
+                        : 'Los días en gris no están disponibles. La solicitud requiere aprobación.',
+                    style: const TextStyle(
+                      color: ReflexColors.muted,
+                      fontSize: 11,
+                    ),
+                  ),
+              ],
               const Divider(color: ReflexColors.line, height: 21),
               const Row(
                 children: [
@@ -675,7 +803,7 @@ class _BookingScreenState extends State<BookingScreen> {
           children: [
             const Expanded(
               child: Text(
-                'Horarios disponibles',
+                'Horario solicitado',
                 style: TextStyle(
                   color: ReflexColors.text,
                   fontSize: 14,
@@ -746,8 +874,10 @@ class _BookingScreenState extends State<BookingScreen> {
                       height: 1.4,
                     ),
                     children: [
-                      const TextSpan(
-                        text: 'La fecha y hora son una solicitud; el estudio confirmará disponibilidad después del pago. ',
+                      TextSpan(
+                        text: widget.serviceRequestRepository == null
+                            ? 'La fecha y hora son una solicitud; el estudio confirmará disponibilidad después del pago.'
+                            : 'La fecha y hora son una solicitud; el estudio confirmará la disponibilidad al aprobarla.',
                       ),
                     ],
                   ),
@@ -955,12 +1085,22 @@ class _BookingScreenState extends State<BookingScreen> {
                   fontWeight: FontWeight.w800,
                 ),
               ),
+              const SizedBox(height: 4),
+              const Text(
+                'Abre cada opción para conocerla; marca la casilla si deseas agregarla.',
+                style: TextStyle(color: ReflexColors.muted, fontSize: 11),
+              ),
               for (final extra in _extras)
-                Material(
-                  color: Colors.transparent,
-                  child: CheckboxListTile(
+                ExpansionTile(
+                  key: ValueKey('booking-extra-info-${extra.id}'),
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  shape: const Border(),
+                  collapsedShape: const Border(),
+                  leading: Checkbox(
                     key: ValueKey('booking-extra-${extra.id}'),
                     value: _selectedExtras.contains(extra.title),
+                    activeColor: ReflexColors.orange,
                     onChanged: (value) => setState(() {
                       if (value ?? false) {
                         _selectedExtras.add(extra.title);
@@ -968,26 +1108,32 @@ class _BookingScreenState extends State<BookingScreen> {
                         _selectedExtras.remove(extra.title);
                       }
                     }),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    activeColor: ReflexColors.orange,
-                    title: Text(
-                      extra.title,
-                      style: const TextStyle(
-                        color: ReflexColors.text,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    subtitle: Text(
-                      '\$${_formatPrice(extra.price)} COP',
-                      style: const TextStyle(
-                        color: ReflexColors.muted,
-                        fontSize: 10,
-                      ),
+                  ),
+                  title: Text(
+                    extra.title,
+                    style: const TextStyle(
+                      color: ReflexColors.text,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
+                  subtitle: Text(
+                    '\$${_formatPrice(extra.price)} COP',
+                    style: const TextStyle(
+                      color: ReflexColors.muted,
+                      fontSize: 10,
+                    ),
+                  ),
+                  children: [
+                    Text(
+                      extra.description,
+                      style: const TextStyle(
+                        color: ReflexColors.muted,
+                        fontSize: 12,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
                 ),
             ],
           ),
@@ -1046,9 +1192,7 @@ class _BookingScreenState extends State<BookingScreen> {
               _SummaryRow(
                 icon: Icons.camera_alt_outlined,
                 label: 'Servicio',
-                value: _selectedServices.isEmpty
-                    ? _availableServices.first.title
-                    : _selectedServices.join(', '),
+                value: _selectedServices.join(', '),
                 detail: '4H ESTUDIO  ·  HASTA 30 FOTOS RAW  ·  COLOR GRADING',
               ),
               const Divider(color: ReflexColors.line, height: 20),
@@ -1227,6 +1371,10 @@ class _BookingScreenState extends State<BookingScreen> {
             _addressController.text.trim().isNotEmpty ||
             _selectedLocation != null,
       3 => _termsAccepted,
+      1 =>
+        !_dateUnavailable &&
+            !_isPastDate(_selectedDay) &&
+            (widget.calendarRepository == null || !_isPastTime(_selectedTime)),
       _ => true,
     };
     final label = switch (_step) {
@@ -1293,6 +1441,9 @@ class _BookingScreenState extends State<BookingScreen> {
         return;
       }
       setState(() => _step++);
+      if (_step == 1 && widget.calendarRepository != null) {
+        _refreshAvailability();
+      }
       return;
     }
     if (!_termsAccepted) return;
@@ -1302,19 +1453,34 @@ class _BookingScreenState extends State<BookingScreen> {
   Future<void> _startCheckout() async {
     setState(() => _isSubmitting = true);
     try {
+      if (widget.calendarRepository != null) {
+        if (!await _refreshAvailability() || _dateUnavailable) {
+          throw StateError(
+            'La fecha no está disponible o no se pudo verificar. Vuelve al calendario.',
+          );
+        }
+      }
       final date = DateTime(
         _displayedMonth.year,
         _displayedMonth.month,
         _selectedDay,
       );
       final time = _selectedTime.split(':');
-      final scheduledAt = DateTime(
-        date.year,
-        date.month,
-        date.day,
-        int.parse(time[0]),
-        int.parse(time[1]),
-      );
+      final scheduledAt = widget.calendarRepository == null
+          ? DateTime(
+              date.year,
+              date.month,
+              date.day,
+              int.parse(time[0]),
+              int.parse(time[1]),
+            )
+          : DateTime.utc(
+              date.year,
+              date.month,
+              date.day,
+              int.parse(time[0]) + 5,
+              int.parse(time[1]),
+            );
       final request = BookingRequest(
         serviceIds: _availableServices
             .where((service) => _selectedServices.contains(service.title))
@@ -1387,7 +1553,7 @@ class _BookingScreenState extends State<BookingScreen> {
       _displayedMonth.year,
       _displayedMonth.month + offset,
     );
-    final now = DateTime.now();
+    final now = _todayNow;
     if (nextMonth.year < now.year ||
         (nextMonth.year == now.year && nextMonth.month < now.month)) {
       return;
@@ -1396,20 +1562,21 @@ class _BookingScreenState extends State<BookingScreen> {
       _displayedMonth = nextMonth;
       if (_selectedDay > _daysInMonth) _selectedDay = _daysInMonth;
       if (_isPastDate(_selectedDay)) {
-        _selectedDay = DateTime.now().day;
+        _selectedDay = _todayNow.day;
       }
     });
+    if (widget.calendarRepository != null) _refreshAvailability();
   }
 
   bool get _isCurrentOrPastMonth {
-    final now = DateTime.now();
+    final now = _todayNow;
     return _displayedMonth.year < now.year ||
         (_displayedMonth.year == now.year &&
             _displayedMonth.month <= now.month);
   }
 
   bool _isPastDate(int day) {
-    final today = DateTime.now();
+    final today = _todayNow;
     return DateTime(
       _displayedMonth.year,
       _displayedMonth.month,
@@ -1419,7 +1586,7 @@ class _BookingScreenState extends State<BookingScreen> {
 
   bool _isPastTime(String time) {
     if (_isPastDate(_selectedDay)) return true;
-    final now = DateTime.now();
+    final now = _todayNow;
     if (_displayedMonth.year != now.year ||
         _displayedMonth.month != now.month ||
         _selectedDay != now.day) {
@@ -1433,7 +1600,15 @@ class _BookingScreenState extends State<BookingScreen> {
       int.parse(parts[0]),
       int.parse(parts[1]),
     );
-    return !slot.isAfter(now);
+    final comparableNow = DateTime(
+      now.year,
+      now.month,
+      now.day,
+      now.hour,
+      now.minute,
+      now.second,
+    );
+    return !slot.isAfter(comparableNow);
   }
 }
 
@@ -2172,6 +2347,7 @@ class _MapPainter extends CustomPainter {
 
 class _ServiceOption extends StatelessWidget {
   const _ServiceOption({
+    super.key,
     required this.service,
     required this.selected,
     required this.onTap,

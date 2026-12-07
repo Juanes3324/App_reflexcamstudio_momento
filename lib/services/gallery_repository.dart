@@ -3,11 +3,20 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import 'video_gallery_service.dart';
+
 class GalleryPhoto {
   const GalleryPhoto({required this.id, required this.bytes});
 
   final String id;
   final Uint8List bytes;
+}
+
+class GalleryVideo {
+  const GalleryVideo({required this.id, required this.name});
+
+  final String id;
+  final String name;
 }
 
 class GallerySession {
@@ -17,6 +26,7 @@ class GallerySession {
     required this.category,
     required this.scheduledAt,
     required this.photos,
+    this.videos = const [],
   });
 
   final String bookingId;
@@ -24,6 +34,7 @@ class GallerySession {
   final String category;
   final DateTime? scheduledAt;
   final List<GalleryPhoto> photos;
+  final List<GalleryVideo> videos;
 
   String get dateLabel {
     final date = scheduledAt;
@@ -31,7 +42,21 @@ class GallerySession {
     return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
   }
 
-  String get status => photos.isEmpty ? 'En preparación' : 'Entregada';
+  String get status =>
+      photos.isEmpty && videos.isEmpty ? 'En preparación' : 'Entregada';
+
+  String get mediaCountLabel {
+    final parts = <String>[];
+    if (photos.isNotEmpty || videos.isEmpty) {
+      parts.add(
+        '${photos.length} ${photos.length == 1 ? 'fotografía' : 'fotografías'}',
+      );
+    }
+    if (videos.isNotEmpty) {
+      parts.add('${videos.length} ${videos.length == 1 ? 'video' : 'videos'}');
+    }
+    return parts.join(' · ');
+  }
 }
 
 abstract interface class GalleryRepository {
@@ -105,6 +130,47 @@ class FirebaseGalleryRepository implements GalleryRepository {
           photos: List<GalleryPhoto>.unmodifiable(photos),
         ),
       );
+    }
+    if (videoServiceUrl.isNotEmpty) {
+      var remainingVideos = 120;
+      for (final project in projects.docs) {
+        if (remainingVideos == 0) break;
+        final result = await _firestore
+            .collection('galleryVideos')
+            .where('projectId', isEqualTo: project.id)
+            .limit(remainingVideos)
+            .get();
+        remainingVideos -= result.docs.length;
+        if (result.docs.isEmpty) continue;
+        final docs = result.docs
+          ..sort((a, b) {
+            final left = a.data()['createdAt'];
+            final right = b.data()['createdAt'];
+            if (left is Timestamp && right is Timestamp) {
+              return right.compareTo(left);
+            }
+            return 0;
+          });
+        final first = docs.first.data();
+        final created = first['createdAt'];
+        sessions.add(
+          GallerySession(
+            bookingId: project.id,
+            title: first['projectTitle'] as String? ?? 'Proyecto Reflexcam',
+            category: 'Video',
+            scheduledAt: created is Timestamp ? created.toDate() : null,
+            photos: const [],
+            videos: List<GalleryVideo>.unmodifiable(
+              docs.map(
+                (doc) => GalleryVideo(
+                  id: doc.id,
+                  name: doc.data()['name'] as String? ?? 'Video',
+                ),
+              ),
+            ),
+          ),
+        );
+      }
     }
     sessions.sort(
       (a, b) => (b.scheduledAt ?? DateTime(0)).compareTo(

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 import '../widgets/reflex_widgets.dart';
+import '../widgets/service_video_preview.dart';
 import '../services/admin_repository.dart';
 
 class ServicesScreen extends StatefulWidget {
@@ -81,7 +82,9 @@ class _ServicesScreenState extends State<ServicesScreen> {
                     ..hideCurrentSnackBar()
                     ..showSnackBar(
                       const SnackBar(
-                        content: Text('No tienes notificaciones nuevas.'),
+                        content: Text(
+                          'Las notificaciones aún no están disponibles.',
+                        ),
                       ),
                     ),
                 ),
@@ -265,17 +268,21 @@ class _ServiceCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          PhotoCover(
-            url: service.imageUrl,
-            height: 164,
-            overlay: Align(
-              alignment: Alignment.topLeft,
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: TagPill(service.category),
+          if (service.hasPromotionalVideo)
+            ServiceVideoPreview(category: service.category)
+          else
+            PhotoCover(
+              url: service.imageUrl,
+              assetPath: service.coverAsset,
+              height: 164,
+              overlay: Align(
+                alignment: Alignment.topLeft,
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: TagPill(service.category),
+                ),
               ),
             ),
-          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(5, 12, 5, 0),
             child: Row(

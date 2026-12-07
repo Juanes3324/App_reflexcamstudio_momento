@@ -1,13 +1,23 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:video_player/video_player.dart';
 
 import '../services/gallery_repository.dart';
+import '../services/video_gallery_service.dart';
 import '../theme.dart';
 import '../widgets/reflex_widgets.dart';
 
 class GalleryScreen extends StatefulWidget {
-  const GalleryScreen({required this.repository, super.key});
+  const GalleryScreen({
+    required this.repository,
+    this.videoPlayback,
+    super.key,
+  });
 
   final GalleryRepository repository;
+  final Future<(Uri, Map<String, String>)> Function(String)? videoPlayback;
 
   @override
   State<GalleryScreen> createState() => _GalleryScreenState();
@@ -277,7 +287,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
                   SizedBox(width: 11),
                   Expanded(
                     child: Text(
-                      'Esta galería solo es visible para ti y tu equipo creativo.',
+                      'Esta galería es visible para las cuentas activas de tu negocio y el equipo autorizado de Reflexcam.',
                       style: TextStyle(
                         color: ReflexColors.muted,
                         fontSize: 13,
@@ -290,7 +300,7 @@ class _GalleryScreenState extends State<GalleryScreen> {
             ),
           ),
         ),
-        if (session.photos.isEmpty)
+        if (session.photos.isEmpty && session.videos.isEmpty)
           const SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.all(24),
@@ -300,8 +310,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 style: TextStyle(color: ReflexColors.muted, fontSize: 13),
               ),
             ),
-          )
-        else
+          ),
+        if (session.photos.isNotEmpty)
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 14),
             sliver: SliverGrid.builder(
@@ -312,29 +322,73 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 mainAxisSpacing: 8,
                 childAspectRatio: 0.79,
               ),
-              itemBuilder: (context, index) => ClipRRect(
+              itemBuilder: (context, index) => Material(
+                color: ReflexColors.surfaceRaised,
                 borderRadius: BorderRadius.circular(10),
-                child: Image.memory(
-                  session.photos[index].bytes,
-                  fit: BoxFit.cover,
-                  gaplessPlayback: true,
-                  errorBuilder: (context, error, stackTrace) => Container(
-                    color: ReflexColors.surfaceRaised,
-                    alignment: Alignment.center,
-                    child: const Icon(
-                      Icons.image_not_supported_outlined,
-                      color: ReflexColors.muted,
+                clipBehavior: Clip.antiAlias,
+                child: Semantics(
+                  button: true,
+                  label:
+                      'Ver fotografía ${index + 1} de ${session.photos.length}',
+                  child: InkWell(
+                    key: ValueKey('gallery-photo-$index'),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => _PhotoPreview(
+                          photo: session.photos[index],
+                          position: index + 1,
+                          total: session.photos.length,
+                        ),
+                      ),
+                    ),
+                    child: Image.memory(
+                      session.photos[index].bytes,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      errorBuilder: (context, error, stackTrace) =>
+                          const Center(
+                            child: Icon(
+                              Icons.image_not_supported_outlined,
+                              color: ReflexColors.muted,
+                            ),
+                          ),
                     ),
                   ),
                 ),
               ),
             ),
           ),
+        if (session.videos.isNotEmpty)
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            sliver: SliverList.separated(
+              itemCount: session.videos.length,
+              separatorBuilder: (context, index) => const SizedBox(height: 8),
+              itemBuilder: (context, index) {
+                final video = session.videos[index];
+                return ListTile(
+                  key: ValueKey('gallery-video-${video.id}'),
+                  tileColor: ReflexColors.surfaceRaised,
+                  leading: const Icon(Icons.play_circle_outline_rounded),
+                  title: Text(video.name),
+                  subtitle: const Text('Video privado'),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => _VideoPreview(
+                        video: video,
+                        playback: widget.videoPlayback,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 16, 14, 24),
             child: Text(
-              '${session.photos.length} fotografías',
+              session.mediaCountLabel,
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: ReflexColors.muted,
@@ -345,6 +399,238 @@ class _GalleryScreenState extends State<GalleryScreen> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _VideoPreview extends StatefulWidget {
+  const _VideoPreview({required this.video, required this.playback});
+
+  final GalleryVideo video;
+  final Future<(Uri, Map<String, String>)> Function(String)? playback;
+
+  @override
+  State<_VideoPreview> createState() => _VideoPreviewState();
+}
+
+class _VideoPreviewState extends State<_VideoPreview> {
+  VideoPlayerController? _controller;
+  bool _loading = true;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    setState(() {
+      if (_controller?.value.hasError == true) _failed = true;
+    });
+  }
+
+  void _disposePlayer(VideoPlayerController controller) {
+    controller.removeListener(_changed);
+    unawaited(
+      controller.dispose().catchError((Object error) {
+        debugPrint('No se pudo liberar el reproductor: $error');
+      }),
+    );
+  }
+
+  Future<void> _load() async {
+    final previous = _controller;
+    _controller = null;
+    if (previous != null) _disposePlayer(previous);
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    VideoGalleryService? service;
+    try {
+      final playback = widget.playback;
+      final (uri, headers) = playback != null
+          ? await playback(widget.video.id)
+          : await (service = VideoGalleryService.fromEnvironment()).playback(
+              widget.video.id,
+            );
+      if (!mounted) return;
+      final controller = VideoPlayerController.networkUrl(
+        uri,
+        httpHeaders: headers,
+      );
+      _controller = controller;
+      controller.addListener(_changed);
+      await controller.initialize();
+      if (mounted) setState(() => _loading = false);
+    } catch (error) {
+      debugPrint('No se pudo cargar el video privado: $error');
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _failed = true;
+        });
+      }
+    } finally {
+      service?.close();
+    }
+  }
+
+  @override
+  void dispose() {
+    final controller = _controller;
+    if (controller != null) _disposePlayer(controller);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(title: Text(widget.video.name)),
+      body: Center(
+        child: _loading
+            ? const CircularProgressIndicator()
+            : _failed || controller == null || !controller.value.isInitialized
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('No se pudo reproducir el video.'),
+                  TextButton(
+                    onPressed: _load,
+                    child: const Text('Intentar de nuevo'),
+                  ),
+                ],
+              )
+            : Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Center(
+                      child: AspectRatio(
+                        aspectRatio: controller.value.aspectRatio,
+                        child: VideoPlayer(controller),
+                      ),
+                    ),
+                  ),
+                  VideoProgressIndicator(controller, allowScrubbing: true),
+                  IconButton(
+                    tooltip: controller.value.isPlaying
+                        ? 'Pausar'
+                        : 'Reproducir',
+                    onPressed: () async {
+                      try {
+                        if (controller.value.isPlaying) {
+                          await controller.pause();
+                        } else {
+                          await controller.play();
+                        }
+                      } catch (error) {
+                        debugPrint('No se pudo reproducir el video: $error');
+                        if (mounted) setState(() => _failed = true);
+                      }
+                    },
+                    icon: Icon(
+                      controller.value.isPlaying
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                    ),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+class _PhotoPreview extends StatefulWidget {
+  const _PhotoPreview({
+    required this.photo,
+    required this.position,
+    required this.total,
+  });
+
+  final GalleryPhoto photo;
+  final int position;
+  final int total;
+
+  @override
+  State<_PhotoPreview> createState() => _PhotoPreviewState();
+}
+
+class _PhotoPreviewState extends State<_PhotoPreview> {
+  static const _channel = MethodChannel(
+    'com.reflexcamstudio.app/photo_download',
+  );
+  bool _saving = false;
+
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    String message;
+    try {
+      final saved = await _channel.invokeMethod<bool>('savePhoto', {
+        'bytes': widget.photo.bytes,
+      });
+      if (saved == null) {
+        throw StateError('El sistema no confirmó la descarga.');
+      }
+      message = saved ? 'Fotografía guardada.' : 'Descarga cancelada.';
+    } on PlatformException catch (error) {
+      debugPrint('No se pudo guardar la fotografía: $error');
+      message = 'No se pudo guardar la fotografía. Inténtalo de nuevo.';
+    } on MissingPluginException catch (error) {
+      debugPrint('Descarga de fotografías no disponible: $error');
+      message = 'La descarga no está disponible en este dispositivo.';
+    } on StateError catch (error) {
+      debugPrint('No se pudo confirmar la descarga: $error');
+      message = 'No se pudo confirmar la descarga.';
+    }
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        title: Text('Foto ${widget.position} de ${widget.total}'),
+        actions: [
+          IconButton(
+            tooltip: 'Descargar fotografía',
+            onPressed: _saving ? null : _save,
+            icon: _saving
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.download_rounded),
+          ),
+        ],
+      ),
+      body: Center(
+        child: InteractiveViewer(
+          minScale: 1,
+          maxScale: 4,
+          child: Image.memory(
+            widget.photo.bytes,
+            fit: BoxFit.contain,
+            errorBuilder: (context, error, stackTrace) => const Text(
+              'No se pudo mostrar la fotografía.',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -377,10 +663,12 @@ class _SessionCard extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     if (cover == null)
-                      const ColoredBox(
+                      ColoredBox(
                         color: ReflexColors.surfaceRaised,
                         child: Icon(
-                          Icons.photo_library_outlined,
+                          session.videos.isEmpty
+                              ? Icons.photo_library_outlined
+                              : Icons.video_library_outlined,
                           color: ReflexColors.muted,
                           size: 32,
                         ),
@@ -408,7 +696,7 @@ class _SessionCard extends StatelessWidget {
                       bottom: 10,
                       right: 10,
                       child: _SessionImageLabel(
-                        '${session.photos.length} FOTOS',
+                        session.mediaCountLabel.toUpperCase(),
                       ),
                     ),
                   ],

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
 import '../theme.dart';
 import '../widgets/reflex_widgets.dart';
+import '../widgets/support_contact.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({required this.authService, super.key});
@@ -300,9 +301,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ),
                               TextButton.icon(
-                                onPressed: () => _showMessage(
-                                  'Escríbenos por WhatsApp para recibir asistencia.',
-                                ),
+                                onPressed: () => openSupportContact(context),
                                 icon: const Icon(
                                   Icons.support_agent_rounded,
                                   size: 17,
@@ -363,7 +362,7 @@ class _LoginScreenState extends State<LoginScreen> {
           ],
         ),
         child: FloatingActionButton(
-          onPressed: () => _showMessage('Escríbenos por WhatsApp.'),
+          onPressed: () => openSupportContact(context),
           backgroundColor: ReflexColors.orange,
           foregroundColor: const Color(0xFF17120E),
           elevation: 0,

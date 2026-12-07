@@ -16,12 +16,14 @@ class AdminDashboardScreen extends StatefulWidget {
     required this.repository,
     required this.onSignOut,
     this.serviceRequestRepository,
+    this.calendarConnected = false,
     super.key,
   });
 
   final AdminRepository repository;
   final Future<void> Function() onSignOut;
   final ServiceRequestRepository? serviceRequestRepository;
+  final bool calendarConnected;
 
   @override
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
@@ -94,6 +96,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen>
               ServiceRequestsView(
                 repository: widget.serviceRequestRepository!,
                 isAdmin: true,
+                calendarConnected: widget.calendarConnected,
                 adminRepository: widget.repository,
               ),
             );

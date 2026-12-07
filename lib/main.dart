@@ -1,3 +1,4 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
@@ -11,7 +12,10 @@ void main() {
 }
 
 class FirebaseBootstrap extends StatefulWidget {
-  const FirebaseBootstrap({super.key});
+  const FirebaseBootstrap({this.initializeSession, this.app, super.key});
+
+  final Future<bool> Function()? initializeSession;
+  final Widget? app;
 
   @override
   State<FirebaseBootstrap> createState() => _FirebaseBootstrapState();
@@ -19,14 +23,21 @@ class FirebaseBootstrap extends StatefulWidget {
 
 class _FirebaseBootstrapState extends State<FirebaseBootstrap> {
   bool _animationComplete = false;
-  late final Future<FirebaseApp> _initialization = Future<FirebaseApp>.sync(
-    () =>
-        Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform),
+  late final Future<bool> _initialization = Future<bool>.sync(
+    widget.initializeSession ?? _initializeSession,
   );
+
+  Future<bool> _initializeSession() async {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+    final user = await FirebaseAuth.instance.authStateChanges().first;
+    return user != null;
+  }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<FirebaseApp>(
+    return FutureBuilder<bool>(
       future: _initialization,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
@@ -40,7 +51,7 @@ class _FirebaseBootstrapState extends State<FirebaseBootstrap> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Text(
-                          'No se pudo iniciar Firebase.',
+                          'No se pudo iniciar Firebase o comprobar la sesión.',
                           style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
@@ -58,7 +69,13 @@ class _FirebaseBootstrapState extends State<FirebaseBootstrap> {
           );
         }
 
-        if (!_animationComplete) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const MaterialApp(
+            home: Scaffold(body: Center(child: CircularProgressIndicator())),
+          );
+        }
+
+        if (snapshot.data != true && !_animationComplete) {
           return MaterialApp(
             debugShowCheckedModeBanner: false,
             home: StartupAnimation(
@@ -67,13 +84,7 @@ class _FirebaseBootstrapState extends State<FirebaseBootstrap> {
           );
         }
 
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const MaterialApp(
-            home: Scaffold(body: Center(child: CircularProgressIndicator())),
-          );
-        }
-
-        return const ReflexCamApp();
+        return widget.app ?? const ReflexCamApp();
       },
     );
   }

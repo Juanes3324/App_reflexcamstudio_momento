@@ -254,12 +254,14 @@ class PhotoCover extends StatelessWidget {
   const PhotoCover({
     required this.url,
     required this.height,
+    this.assetPath,
     this.borderRadius = 18,
     this.overlay,
     super.key,
   });
 
   final String url;
+  final String? assetPath;
   final double height;
   final double borderRadius;
   final Widget? overlay;
@@ -275,8 +277,10 @@ class PhotoCover extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Image.network(
-              url,
+            Image(
+              image: assetPath != null
+                  ? AssetImage(assetPath!)
+                  : NetworkImage(url),
               fit: BoxFit.cover,
               errorBuilder: (context, error, stackTrace) => Container(
                 color: ReflexColors.surfaceRaised,

@@ -49,6 +49,11 @@ service cloud.firestore {
       return isActive() && hasAnyRole(['super_admin', 'admin']);
     }
 
+    function calendarIntegrationEnabled() {
+      return exists(/databases/$(database)/documents/settings/calendar)
+        && get(/databases/$(database)/documents/settings/calendar).data.get('enabled', false) == true;
+    }
+
     function validService(data) {
       return data.keys().hasOnly([
           'title',
@@ -631,6 +636,40 @@ service cloud.firestore {
       allow delete: if canManageProjects();
     }
 
+    match /galleryVideos/{videoId} {
+      allow read: if canManageProjects()
+        || (
+          signedIn()
+          && isActive()
+          && belongsToMyBusiness(
+            get(/databases/$(database)/documents/projects/$(resource.data.projectId)).data
+          )
+        );
+      allow create: if canManageProjects()
+        && request.resource.data.keys().hasOnly([
+          'projectId', 'projectTitle', 'driveFileId', 'name',
+          'size', 'authorUid', 'createdAt'
+        ])
+        && request.resource.data.projectId is string
+        && request.resource.data.projectTitle is string
+        && request.resource.data.projectTitle.size() > 0
+        && request.resource.data.projectTitle.size() <= 180
+        && request.resource.data.driveFileId is string
+        && request.resource.data.driveFileId.matches('^[A-Za-z0-9_-]{1,128}$')
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 180
+        && request.resource.data.size is int
+        && request.resource.data.size > 0
+        && request.resource.data.size <= 524288000
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && get(/databases/$(database)/documents/projects/$(request.resource.data.projectId))
+          .data.get('businessId', '') != '';
+      allow update: if false;
+      allow delete: if canManageProjects();
+    }
+
     match /auditLogs/{auditId} {
       allow read: if canViewAudit();
       allow create: if isActive()
@@ -705,6 +744,7 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time
         && request.resource.data.acceptedTermsAt == request.time;
       allow update: if canManageProjects()
+        && !calendarIntegrationEnabled()
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['status', 'quoteAmount', 'adminNote', 'lastAuditId', 'updatedAt'])
         && request.resource.data.status in ['quoted', 'approved', 'rejected']

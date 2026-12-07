@@ -438,6 +438,13 @@ test('manual requests require an approved business and only admins can quote', a
       details: { ...audit.details, previousStatus: 'approved' },
     }, ['createdAt']),
   ]));
+  ok(await commit('owner', [write('settings/calendar', { enabled: true })]));
+  denied(await commit(admin, [
+    quote,
+    writeWithTime('auditLogs/request-response', audit, ['createdAt']),
+  ]));
+  denied(await commit(admin, [write('settings/calendar', { enabled: false })]));
+  ok(await commit('owner', [write('settings/calendar', { enabled: false })]));
   ok(await commit(admin, [
     quote,
     writeWithTime('auditLogs/request-response', audit, ['createdAt']),

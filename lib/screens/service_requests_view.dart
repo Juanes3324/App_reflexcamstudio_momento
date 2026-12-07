@@ -13,6 +13,7 @@ class ServiceRequestsView extends StatefulWidget {
     required this.isAdmin,
     this.businessId = '',
     this.adminRepository,
+    this.calendarConnected = false,
     super.key,
   });
 
@@ -20,6 +21,7 @@ class ServiceRequestsView extends StatefulWidget {
   final bool isAdmin;
   final String businessId;
   final AdminRepository? adminRepository;
+  final bool calendarConnected;
 
   @override
   State<ServiceRequestsView> createState() => _ServiceRequestsViewState();
@@ -125,7 +127,9 @@ class _ServiceRequestsViewState extends State<ServiceRequestsView> {
           separatorBuilder: (_, _) => const SizedBox(height: 10),
           itemBuilder: (context, index) {
             final request = requests[index];
-            final date = request.scheduledAt;
+            final date = widget.calendarConnected
+                ? request.scheduledAt.toUtc().subtract(const Duration(hours: 5))
+                : request.scheduledAt;
             final status = switch (request.status) {
               'pending' => 'Pendiente de revisión',
               'quoted' => 'Cotizada',
@@ -183,21 +187,36 @@ class _ServiceRequestsViewState extends State<ServiceRequestsView> {
                       style: TextStyle(color: ReflexColors.muted, fontSize: 11),
                     ),
                     TextButton(
-                      onPressed: () async {
-                        final saved = await showDialog<bool>(
-                          context: context,
-                          builder: (_) => _RespondDialog(
-                            repository: widget.repository,
-                            request: request,
-                          ),
-                        );
-                        if (!context.mounted || saved != true) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Respuesta guardada.')),
-                        );
-                      },
+                      onPressed:
+                          widget.calendarConnected &&
+                              request.status == 'approved'
+                          ? null
+                          : () async {
+                              final saved = await showDialog<bool>(
+                                context: context,
+                                builder: (_) => _RespondDialog(
+                                  repository: widget.repository,
+                                  request: request,
+                                ),
+                              );
+                              if (!context.mounted || saved != true) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Respuesta guardada.'),
+                                ),
+                              );
+                            },
                       child: const Text('REVISAR SOLICITUD'),
                     ),
+                    if (widget.calendarConnected &&
+                        request.status == 'approved')
+                      const Text(
+                        'La solicitud aprobada no se puede modificar desde la app.',
+                        style: TextStyle(
+                          color: ReflexColors.muted,
+                          fontSize: 11,
+                        ),
+                      ),
                   ],
                 ],
               ),
